@@ -23,18 +23,41 @@ import com.example.model.LogLine
 import com.example.model.MainNavTab
 import com.example.model.TabSlotState
 import com.example.model.VaultAccount
+import com.example.security.DeviceIdentityProvider
+import com.example.security.GateUiState
+import com.example.security.LicenseGateRepository
+import com.example.security.RuntimeIntegrityGuard
 import com.example.storage.VaultRepository
 import java.lang.ref.WeakReference
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class AutomationViewModel(application: Application) : AndroidViewModel(application) {
 
   val vaultRepo = VaultRepository(application)
   val extensionManager = ExtensionManager(application)
   val tabBridge = TabRuntimeBridge(application, vaultRepo, extensionManager)
+
+  private val identityProvider = DeviceIdentityProvider(application)
+  private var licenseRepo =
+    LicenseGateRepository(
+      identityProvider = identityProvider,
+      integrityChecker = RuntimeIntegrityGuard(application),
+    )
+
+  private val verifyMutex = Mutex()
+  private val _gateUiState =
+    MutableStateFlow<GateUiState>(GateUiState.Checking(hwid = identityProvider.getPermanentHwid()))
+  val gateUiState: StateFlow<GateUiState> = _gateUiState.asStateFlow()
+
+  private val _isGateRefreshing = MutableStateFlow(false)
+  val isGateRefreshing: StateFlow<Boolean> = _isGateRefreshing.asStateFlow()
 
   val tabStates: StateFlow<List<TabSlotState>> = tabBridge.tabStates
   val logs: StateFlow<List<LogLine>> = tabBridge.logs
@@ -60,30 +83,93 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
 
   private var activePopupRef: WeakReference<Pair<String, WebView>>? = null
   private var slotsInitialized = false
+  @Volatile private var lastVerifyCheckAtMs = 0L
+
+  init {
+    verifyAccessAndUpdate(forceUiChecking = true)
+    viewModelScope.launch {
+      while (isActive) {
+        delay(90_000L)
+        if (_gateUiState.value is GateUiState.Unlocked) {
+          verifyAccessAndUpdate(forceUiChecking = false)
+        }
+      }
+    }
+  }
+
+  internal fun installLicenseRepositoryForTest(repo: LicenseGateRepository) {
+    licenseRepo = repo
+    verifyAccessAndUpdate(forceUiChecking = true)
+  }
+
+  fun onAppResumed() {
+    val unlocked = _gateUiState.value is GateUiState.Unlocked
+    verifyAccessAndUpdate(forceUiChecking = !unlocked && _gateUiState.value !is GateUiState.ForceUpdate)
+  }
+
+  fun verifyAccessAndUpdate(forceUiChecking: Boolean = true) {
+    viewModelScope.launch {
+      verifyMutex.withLock {
+        val current = _gateUiState.value
+        if (forceUiChecking && current !is GateUiState.ForceUpdate) {
+          _gateUiState.value = GateUiState.Checking(hwid = licenseRepo.currentDeviceHwid())
+        }
+        _isGateRefreshing.value = true
+        try {
+          val nextState = licenseRepo.verifyLiveAccess()
+          lastVerifyCheckAtMs = System.currentTimeMillis()
+          if (nextState !is GateUiState.Unlocked) {
+            stopAllTabsInternal()
+          }
+          _gateUiState.value = nextState
+        } finally {
+          _isGateRefreshing.value = false
+        }
+      }
+    }
+  }
+
+  private fun guardActionPermitted(): Boolean {
+    val gate = _gateUiState.value
+    if (gate !is GateUiState.Unlocked) {
+      return false
+    }
+    val now = System.currentTimeMillis()
+    if (now - lastVerifyCheckAtMs > 15_000L && !verifyMutex.isLocked) {
+      verifyAccessAndUpdate(forceUiChecking = false)
+    }
+    return _gateUiState.value is GateUiState.Unlocked
+  }
 
   fun ensureSlotsInitialized() {
+    if (!guardActionPermitted()) return
     if (slotsInitialized) return
     slotsInitialized = true
     tabBridge.initializeAllSlots()
   }
 
   fun selectNavTab(tab: MainNavTab) {
+    if (!guardActionPermitted()) return
     _activeNavTab.value = tab
   }
 
   fun toggleControlsExpanded() {
+    if (!guardActionPermitted()) return
     _controlsExpanded.value = !_controlsExpanded.value
   }
 
   fun updatePassword(newPassword: String) {
+    if (!guardActionPermitted()) return
     vaultRepo.setPassword(newPassword)
   }
 
   fun selectCountry(option: CountryOption) {
+    if (!guardActionPermitted()) return
     tabBridge.setCountryOnWorkers(option)
   }
 
   fun startTab(slotIndex: Int) {
+    if (!guardActionPermitted()) return
     val pw = password.value.trim()
     if (pw.length < 6) {
       _statusBanner.value = "Enter an Account Password (at least 6 characters)"
@@ -98,6 +184,7 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
   }
 
   fun startAllTabs() {
+    if (!guardActionPermitted()) return
     val pw = password.value.trim()
     if (pw.length < 6) {
       _statusBanner.value = "Enter an Account Password (at least 6 characters)"
@@ -111,21 +198,28 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
   }
 
   fun stopAllTabs() {
+    stopAllTabsInternal()
+  }
+
+  private fun stopAllTabsInternal() {
     for (slot in 0 until TabRuntimeBridge.TAB_COUNT) {
       tabBridge.stopTab(slot)
     }
   }
 
   fun wipeTab(slotIndex: Int) {
+    if (!guardActionPermitted()) return
     ensureSlotsInitialized()
     tabBridge.wipeTab(slotIndex)
   }
 
   fun refreshTab(slotIndex: Int) {
+    if (!guardActionPermitted()) return
     tabBridge.refreshTab(slotIndex)
   }
 
   fun toggleZoom(slotIndex: Int) {
+    if (!guardActionPermitted()) return
     val next = if (_zoomedTabIndex.value == slotIndex) null else slotIndex
     _zoomedTabIndex.value = next
     if (next != null) {
@@ -138,6 +232,7 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
   }
 
   fun installExtension(uri: Uri) {
+    if (!guardActionPermitted()) return
     viewModelScope.launch {
       val res = extensionManager.installFromUri(uri)
       res.fold(
@@ -152,15 +247,18 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
   }
 
   fun toggleExtension(id: String) {
+    if (!guardActionPermitted()) return
     val current = extensions.value.firstOrNull { it.id == id } ?: return
     extensionManager.toggleExtension(id, !current.enabled)
   }
 
   fun toggleExtension(id: String, enabled: Boolean) {
+    if (!guardActionPermitted()) return
     extensionManager.toggleExtension(id, enabled)
   }
 
   fun removeExtension(id: String) {
+    if (!guardActionPermitted()) return
     if (_selectedPopupExtension.value?.id == id) {
       _selectedPopupExtension.value = null
     }
@@ -168,6 +266,7 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
   }
 
   fun openExtensionPopup(ext: InstalledExtension) {
+    if (!guardActionPermitted()) return
     _selectedPopupExtension.value = ext
   }
 
@@ -250,6 +349,7 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
     extensionManager.listExtensionFiles(ext)
 
   fun exportVaultXlsx() {
+    if (!guardActionPermitted()) return
     viewModelScope.launch {
       val res = vaultRepo.exportXlsxNow()
       res.fold(
@@ -260,6 +360,7 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
   }
 
   fun shareVaultXlsx() {
+    if (!guardActionPermitted()) return
     viewModelScope.launch {
       val res = vaultRepo.getShareableXlsxUri()
       res.fold(
@@ -282,6 +383,7 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
   }
 
   fun clearVault() {
+    if (!guardActionPermitted()) return
     vaultRepo.clearVault()
     _statusBanner.value = "Vault cleared"
   }

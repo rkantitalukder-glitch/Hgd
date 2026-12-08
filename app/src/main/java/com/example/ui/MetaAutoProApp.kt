@@ -37,6 +37,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
 import com.example.engine.AutomationViewModel
 import com.example.model.MainNavTab
+import com.example.security.GateUiState
 import com.example.ui.theme.DeepSpaceBg
 import com.example.ui.theme.DeepSpaceCard
 import com.example.ui.theme.DeepSpaceSurface
@@ -46,6 +47,32 @@ import com.example.ui.theme.TextSecondary
 
 @Composable
 fun MetaAutoProApp(viewModel: AutomationViewModel = viewModel()) {
+  val gateUiState by viewModel.gateUiState.collectAsStateWithLifecycle()
+  val isGateRefreshing by viewModel.isGateRefreshing.collectAsStateWithLifecycle()
+
+  when (val gate = gateUiState) {
+    is GateUiState.ForceUpdate -> {
+      ForceUpdateScreen(
+        updateInfo = gate.updateInfo,
+        isRefreshing = isGateRefreshing,
+        onCheckAgain = { viewModel.verifyAccessAndUpdate(forceUiChecking = false) },
+      )
+    }
+    is GateUiState.Checking,
+    is GateUiState.Locked -> {
+      LicenseLockScreen(
+        gateState = gate,
+        onRetryVerify = { viewModel.verifyAccessAndUpdate(forceUiChecking = true) },
+      )
+    }
+    is GateUiState.Unlocked -> {
+      UnlockedMetaAutoProContent(viewModel = viewModel)
+    }
+  }
+}
+
+@Composable
+private fun UnlockedMetaAutoProContent(viewModel: AutomationViewModel) {
   val tabStates by viewModel.tabStates.collectAsStateWithLifecycle()
   val logs by viewModel.logs.collectAsStateWithLifecycle()
   val vaultAccounts by viewModel.vaultAccounts.collectAsStateWithLifecycle()
@@ -60,7 +87,7 @@ fun MetaAutoProApp(viewModel: AutomationViewModel = viewModel()) {
 
   val snackbarHostState = remember { SnackbarHostState() }
 
-  // Initialize WebViews cleanly after the first UI frame commits for instant smooth cold launch
+  // Initialize WebViews strictly after License & Update gates unlock
   LaunchedEffect(Unit) {
     viewModel.ensureSlotsInitialized()
   }

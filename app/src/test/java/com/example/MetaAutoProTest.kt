@@ -340,10 +340,188 @@ class MetaAutoProTest {
   }
 
   @Test
-  fun `compose ui displays deep space 2x2 grid controls and extensions manager`() {
+  fun `hwid generator runtime xor endpoints and fail closed license update gate work strictly`() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val idProvider = com.example.security.DeviceIdentityProvider(context)
+    val hwid1 = idProvider.getPermanentHwid()
+    val hwid2 = com.example.security.DeviceIdentityProvider(context).getPermanentHwid()
+    assertEquals(hwid1, hwid2)
+    assertTrue(hwid1.matches(Regex("^[0-9A-F]{4}(?:-[0-9A-F]{4}){4}$")))
+
+    val fixedComputed =
+      idProvider.computeDeterministicHwid(
+        androidId = "abc123",
+        board = "b",
+        brand = "br",
+        device = "d",
+        hardware = "h",
+        manufacturer = "m",
+        model = "mo",
+        product = "p",
+      )
+    assertEquals(
+      fixedComputed,
+      idProvider.computeDeterministicHwid("ABC123", "b", "br", "d", "h", "m", "mo", "p"),
+    )
+
+    // Verify XOR-split runtime URL assembly matches expected endpoints cleanly
+    assertEquals(
+      "https://api.github.com/repos/milon77777778-code/IN-SHA-ALLAH/contents/Userkey.txt?ref=main",
+      com.example.security.RuntimeEndpointAssembler.buildKeyApiUrl(),
+    )
+    assertEquals(
+      "https://raw.githubusercontent.com/milon77777778-code/IN-SHA-ALLAH/main/Userkey.txt?t=12345",
+      com.example.security.RuntimeEndpointAssembler.buildKeyRawUrl(12345L),
+    )
+    assertEquals(
+      "https://api.github.com/repos/milon77777778-code/IN-SHA-ALLAH/contents/Update.json?ref=main",
+      com.example.security.RuntimeEndpointAssembler.buildUpdateApiUrl(),
+    )
+    assertEquals(
+      "https://raw.githubusercontent.com/milon77777778-code/IN-SHA-ALLAH/main/Update.json?t=999",
+      com.example.security.RuntimeEndpointAssembler.buildUpdateRawUrl(999L),
+    )
+    assertEquals(
+      "https://t.me/rsmarketin",
+      com.example.security.RuntimeEndpointAssembler.buildTelegramFallbackUrl(),
+    )
+
+    val cleanIntegrity =
+      object : com.example.security.IntegrityChecker {
+        override fun verifyEnvironment() = com.example.security.IntegrityReport(true, null)
+      }
+    val tamperedIntegrity =
+      object : com.example.security.IntegrityChecker {
+        override fun verifyEnvironment() = com.example.security.IntegrityReport(false, "Signature mismatch")
+      }
+
+    var keyResponseCode = 200
+    var keyApiBody = ""
+    var updateResponseCode = 404
+    var updateBody = ""
+
+    val mockTransport =
+      object : com.example.security.RemoteLicenseTransport {
+        override suspend fun fetchText(url: String, isGitHubApi: Boolean): com.example.security.RemoteFetchResult {
+          return if (url.contains("Update.json")) {
+            com.example.security.RemoteFetchResult(updateResponseCode, updateBody)
+          } else {
+            com.example.security.RemoteFetchResult(keyResponseCode, keyApiBody)
+          }
+        }
+      }
+
+    val repo = com.example.security.LicenseGateRepository(idProvider, cleanIntegrity, mockTransport)
+
+    // 1. Unregistered HWID stays strictly locked
+    val encodedUnregistered =
+      android.util.Base64.encodeToString("OTHER-KEY1-2345-6789-ABCD\n".toByteArray(), android.util.Base64.NO_WRAP)
+    keyApiBody = JSONObject().put("encoding", "base64").put("content", encodedUnregistered).toString()
+    val state1 = repo.verifyLiveAccess()
+    assertTrue(state1 is com.example.security.GateUiState.Locked)
+    assertEquals(com.example.security.LockReason.UNREGISTERED, (state1 as com.example.security.GateUiState.Locked).reason)
+
+    // 2. Approved HWID via Base64 Contents API unlocks cleanly
+    val encodedApproved =
+      android.util.Base64.encodeToString("OTHER-1111\n  $hwid1  \n".toByteArray(), android.util.Base64.NO_WRAP)
+    keyApiBody = JSONObject().put("encoding", "base64").put("content", encodedApproved).toString()
+    val state2 = repo.verifyLiveAccess()
+    assertTrue(state2 is com.example.security.GateUiState.Unlocked)
+
+    // 3. Force Update overrides even an approved HWID
+    updateResponseCode = 200
+    updateBody =
+      JSONObject()
+        .put("updateEnabled", true)
+        .put("version", "2.0")
+        .put("title", "New Release Ready")
+        .put("message", "Please update via Telegram.")
+        .put("telegramChannelUrl", "https://t.me/rsmarketin")
+        .put("forceJoinTelegram", true)
+        .toString()
+    val state3 = repo.verifyLiveAccess()
+    assertTrue(state3 is com.example.security.GateUiState.ForceUpdate)
+    assertEquals("2.0", (state3 as com.example.security.GateUiState.ForceUpdate).updateInfo.version)
+
+    // 4. Clearing updateEnabled=false returns to Unlocked; removing HWID re-locks
+    updateBody = JSONObject().put("updateEnabled", false).toString()
+    assertTrue(repo.verifyLiveAccess() is com.example.security.GateUiState.Unlocked)
+
+    keyApiBody = JSONObject().put("encoding", "base64").put("content", encodedUnregistered).toString()
+    val stateBan = repo.verifyLiveAccess()
+    assertTrue(stateBan is com.example.security.GateUiState.Locked)
+
+    // 5. Offline failure stays fail-closed
+    keyResponseCode = -1
+    keyApiBody = ""
+    val stateOffline = repo.verifyLiveAccess()
+    assertTrue(stateOffline is com.example.security.GateUiState.Locked)
+    assertEquals(com.example.security.LockReason.OFFLINE_OR_ERROR, (stateOffline as com.example.security.GateUiState.Locked).reason)
+
+    // 6. Integrity tamper failure blocks unlock
+    keyResponseCode = 200
+    keyApiBody = JSONObject().put("encoding", "base64").put("content", encodedApproved).toString()
+    val tamperedRepo = com.example.security.LicenseGateRepository(idProvider, tamperedIntegrity, mockTransport)
+    val stateTampered = tamperedRepo.verifyLiveAccess()
+    assertTrue(stateTampered is com.example.security.GateUiState.Locked)
+    assertEquals(com.example.security.LockReason.TAMPERED, (stateTampered as com.example.security.GateUiState.Locked).reason)
+  }
+
+  @Test
+  fun `compose ui starts locked without telegram link then unlocks and enforces force update`() {
+    // Initially fail-closed on LicenseLockScreen matching user HTML; no Telegram button on Key UI
+    composeRule.onNodeWithTag("lock_brand_title").assertIsDisplayed()
+    composeRule.onNodeWithTag("device_hwid_text").assertIsDisplayed()
+    composeRule.onNodeWithTag("copy_hwid_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("verify_access_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("join_telegram_button").assertDoesNotExist()
+    composeRule.onNodeWithTag("account_password_input").assertDoesNotExist()
+
+    // Copy HWID updates button label cleanly
+    composeRule.onNodeWithTag("copy_hwid_button").performClick()
+    composeRule.onNodeWithText("DEVICE ID COPIED").assertIsDisplayed()
+
+    // Inject verified transport into Activity ViewModel and verify unlock -> 2x2 grid -> Extensions -> Vault
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val idProvider = com.example.security.DeviceIdentityProvider(context)
+    val hwid = idProvider.getPermanentHwid()
+    var forceUpdateOn = false
+
+    val repo =
+      com.example.security.LicenseGateRepository(
+        identityProvider = idProvider,
+        integrityChecker =
+          object : com.example.security.IntegrityChecker {
+            override fun verifyEnvironment() = com.example.security.IntegrityReport(true, null)
+          },
+        transport =
+          object : com.example.security.RemoteLicenseTransport {
+            override suspend fun fetchText(url: String, isGitHubApi: Boolean): com.example.security.RemoteFetchResult {
+              if (url.contains("Update.json")) {
+                return if (forceUpdateOn) {
+                  com.example.security.RemoteFetchResult(
+                    200,
+                    """{"updateEnabled":true,"version":"2.5","title":"Critical Update","message":"Download v2.5 on Telegram","telegramChannelUrl":"https://t.me/rsmarketin","forceJoinTelegram":true}""",
+                  )
+                } else {
+                  com.example.security.RemoteFetchResult(404, null)
+                }
+              }
+              return com.example.security.RemoteFetchResult(200, "$hwid\n")
+            }
+          },
+      )
+
+    composeRule.activityRule.scenario.onActivity { activity ->
+      val vm = androidx.lifecycle.ViewModelProvider(activity)[com.example.engine.AutomationViewModel::class.java]
+      vm.installLicenseRepositoryForTest(repo)
+    }
+
+    composeRule.waitUntil(timeoutMillis = 5_000) {
+      runCatching { composeRule.onNodeWithTag("account_password_input").assertIsDisplayed() }.isSuccess
+    }
     composeRule.onNodeWithTag("app_brand_title").assertIsDisplayed()
     composeRule.onNodeWithTag("ready_status_badge").assertIsDisplayed()
-    composeRule.onNodeWithTag("account_password_input").assertIsDisplayed()
     composeRule.onNodeWithTag("country_us").assertIsDisplayed()
     composeRule.onNodeWithTag("country_bd").assertIsDisplayed()
     composeRule.onNodeWithTag("country_ca").assertIsDisplayed()
@@ -359,20 +537,28 @@ class MetaAutoProTest {
     composeRule.onNodeWithTag("account_password_input").performTextInput("StrongPass123")
     composeRule.onNodeWithTag("country_bd").performClick()
 
-    // Navigate to Extensions manager tab and verify new Browser Extensions header & button
     composeRule.onNodeWithTag("nav_extensions").performClick()
     composeRule.onNodeWithText("Browser Extensions").assertIsDisplayed()
     composeRule.onNodeWithTag("extensions_active_badge").assertIsDisplayed()
     composeRule.onNodeWithTag("add_extension_button").assertIsDisplayed()
-    composeRule.onNodeWithText("Add Extension (.zip / .crx)").assertIsDisplayed()
 
-    // Navigate to Vault tab
     composeRule.onNodeWithTag("nav_vault").performClick()
     composeRule.onNodeWithTag("download_xlsx_button").assertIsDisplayed()
 
-    // Return to 2x2 Browser Grid
     composeRule.onNodeWithTag("nav_browser").performClick()
     composeRule.onNodeWithTag("tab_cell_t1").assertIsDisplayed()
+
+    // Pushing Update.json while app is open immediately locks UI onto ForceUpdateScreen with Telegram link
+    forceUpdateOn = true
+    composeRule.activityRule.scenario.onActivity { activity ->
+      val vm = androidx.lifecycle.ViewModelProvider(activity)[com.example.engine.AutomationViewModel::class.java]
+      vm.onAppResumed()
+    }
+    composeRule.waitUntil(timeoutMillis = 5_000) {
+      runCatching { composeRule.onNodeWithTag("force_update_title").assertIsDisplayed() }.isSuccess
+    }
+    composeRule.onNodeWithTag("join_telegram_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("check_update_again_button").assertIsDisplayed()
   }
 
   private fun buildTestZip(entries: Map<String, ByteArray>): ByteArray {
