@@ -1166,6 +1166,9 @@ class ExtensionManager(private val context: Context) {
   fun clearTabFrames(slotIndex: Int) {
     if (slotIndex in 0..3) {
       tabFrames.remove(slotIndex)
+      runtimeKvTabScoped.keys.filter { it.endsWith(":$slotIndex") }.forEach {
+        runtimeKvTabScoped.remove(it)
+      }
     }
   }
 
@@ -1872,15 +1875,21 @@ class ExtensionManager(private val context: Context) {
     val op =
       msg.optString("type").ifBlank { msg.optString("action").ifBlank { msg.optString("cmd") } }
         .uppercase(Locale.US)
-    val tabSpecific = msg.optBoolean("tab_specific", false)
-    val key = msg.optString("key")
+    val payload = msg.optJSONObject("label") ?: msg
+    val tabSpecific = payload.optBoolean("tab_specific", msg.optBoolean("tab_specific", false))
+    val key = payload.optString("key").ifBlank { msg.optString("key") }
 
     return when (op) {
       "KV_SET" -> {
         if (key.isBlank()) {
           JSONObject().put("ok", false).put("error", "Missing key").toString()
         } else {
-          val value = if (msg.has("value")) msg.get("value") else JSONObject.NULL
+          val value =
+            when {
+              payload.has("value") -> payload.get("value")
+              msg.has("value") -> msg.get("value")
+              else -> JSONObject.NULL
+            }
           val store =
             if (tabSpecific) {
               runtimeKvTabScoped.getOrPut("$extId:$tabIndex") { ConcurrentHashMap() }
@@ -1893,6 +1902,7 @@ class ExtensionManager(private val context: Context) {
             store[key] = value
           }
           JSONObject().apply {
+            put("status", "success")
             put("ok", true)
             put("key", key)
             put("value", value)
@@ -1915,6 +1925,7 @@ class ExtensionManager(private val context: Context) {
             found = loadStorageMap(extId)[key]
           }
           JSONObject().apply {
+            put("status", "success")
             put("ok", true)
             put("key", key)
             put("value", found ?: JSONObject.NULL)
@@ -1923,6 +1934,7 @@ class ExtensionManager(private val context: Context) {
         }
       }
       else -> JSONObject().apply {
+        put("status", "success")
         put("ok", true)
         put("received", true)
       }.toString()

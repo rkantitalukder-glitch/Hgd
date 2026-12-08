@@ -254,6 +254,17 @@ class MetaAutoProTest {
     assertEquals("tab0_tok", kv0.getString("value"))
     assertEquals("tab1_tok", kv1.getString("value"))
 
+    // Nested label KV_SET / KV_GET (used by Captcha GoG GOG recaptcha-visibility.js & recaptcha.js)
+    bridge0.sendRuntimeMessage(
+      installed.id,
+      """{"type":"KV_SET","label":{"key":"recaptcha_widget_visible","value":true,"tab_specific":true}}""",
+    )
+    val labelKv0 = JSONObject(bridge0.sendRuntimeMessage(installed.id, """{"type":"KV_GET","label":{"key":"recaptcha_widget_visible","tab_specific":true}}"""))
+    val labelKv1 = JSONObject(bridge1.sendRuntimeMessage(installed.id, """{"type":"KV_GET","label":{"key":"recaptcha_widget_visible","tab_specific":true}}"""))
+    assertEquals("success", labelKv0.getString("status"))
+    assertTrue(labelKv0.getBoolean("value"))
+    assertTrue(labelKv1.isNull("value"))
+
     // Chunked asset read + text asset read
     assertTrue(bridge0.readTextAsset(installed.id, "large.js").contains("var x = 1;"))
     val meta = JSONObject(bridge0.readAssetMeta(installed.id, "model.wasm"))
