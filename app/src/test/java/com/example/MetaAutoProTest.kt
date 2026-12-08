@@ -291,7 +291,7 @@ class MetaAutoProTest {
       }
     assertEquals("application/octet-stream", manager.interceptRequest(onnxReq)?.mimeType)
 
-    // document_start script checks: DNR hooks, inline small script, lazy-load large script, CSS, storage shim
+    // document_start script checks: DNR hooks, inline small script, lazy-load large script, CSS, storage callback shim
     val docStart = manager.buildDocumentStartScript()
     assertTrue(docStart.contains("HTMLIFrameElement.prototype"))
     assertTrue(docStart.contains("Element.prototype.setAttribute"))
@@ -299,6 +299,18 @@ class MetaAutoProTest {
     assertTrue(docStart.contains("readTextAsset"))
     assertTrue(docStart.contains("large.js"))
     assertTrue(docStart.contains("body { color: red; }"))
+    assertTrue(docStart.contains("typeof keys === 'function'"))
+    assertTrue(docStart.contains("registerFrame"))
+
+    // Frame registry tracks top and child reCAPTCHA frames per tab and clears on navigation
+    bridge0.registerFrame(0, "https://www.meta.ai/", -1)
+    bridge0.registerFrame(4242, "https://www.google.com/recaptcha/api2/anchor?k=test", 0)
+    val framesArr = JSONArray(bridge0.getTabFramesJson(1000))
+    assertEquals(2, framesArr.length())
+    assertEquals(4242, framesArr.getJSONObject(1).getInt("frameId"))
+    manager.clearTabFrames(0)
+    val clearedArr = JSONArray(bridge0.getTabFramesJson(1000))
+    assertEquals(1, clearedArr.length())
 
     // Toggle disabled updates revision and disables content scripts
     val revToggle = manager.revision.value

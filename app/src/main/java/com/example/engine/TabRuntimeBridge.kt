@@ -371,9 +371,6 @@ class TabRuntimeBridge(
         settings.apply {
           javaScriptEnabled = true
           domStorageEnabled = true
-          databaseEnabled = true
-          allowFileAccess = true
-          allowContentAccess = true
           useWideViewPort = true
           loadWithOverviewMode = true
           setSupportZoom(false)
@@ -408,12 +405,6 @@ class TabRuntimeBridge(
             }
 
             override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
-              if (consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                val msg = consoleMessage.message().orEmpty().take(300)
-                if (msg.isNotBlank()) {
-                  appendLog(slotIndex, "[WebErr] $msg")
-                }
-              }
               return super.onConsoleMessage(consoleMessage)
             }
 
@@ -490,8 +481,11 @@ class TabRuntimeBridge(
               val safeUrl = url.orEmpty()
               tabUrls.set(slotIndex, safeUrl)
               tabStatuses.set(slotIndex, "loading")
-              if (safeUrl.startsWith("http") && tabUrls.get(activeSlotIndex.get()) == "about:blank") {
-                activeSlotIndex.set(slotIndex)
+              if (safeUrl.startsWith("http")) {
+                extensionManager.clearTabFrames(slotIndex)
+                if (tabUrls.get(activeSlotIndex.get()) == "about:blank") {
+                  activeSlotIndex.set(slotIndex)
+                }
               }
               updateSlotState(slotIndex) {
                 it.copy(currentUrl = safeUrl, isLoading = true)
@@ -665,6 +659,7 @@ class TabRuntimeBridge(
     ensureSlotInitialized(slotIndex)
     scope.launch {
       stopTab(slotIndex)
+      extensionManager.clearTabFrames(slotIndex)
       clearSlotSessionData(slotIndex)
       val wv = pageWebViews[slotIndex]
       if (wv != null) {

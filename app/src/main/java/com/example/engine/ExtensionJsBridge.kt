@@ -199,6 +199,28 @@ class ExtensionJsBridge(
   }
 
   @JavascriptInterface
+  fun scriptingInsertCss(
+    extId: String,
+    targetTabId: Int,
+    allFrames: Boolean,
+    frameIdsJson: String,
+    cssText: String,
+    filesJson: String,
+  ) {
+    extensionManager.insertCssInTab(extId, targetTabId, allFrames, frameIdsJson, cssText, filesJson)
+  }
+
+  @JavascriptInterface
+  fun registerFrame(frameId: Int, frameUrl: String, parentFrameId: Int) {
+    extensionManager.registerTabFrame(tabIndex, frameId, frameUrl, parentFrameId)
+  }
+
+  @JavascriptInterface
+  fun getTabFramesJson(tabId: Int): String {
+    return extensionManager.getTabFramesJson(tabId)
+  }
+
+  @JavascriptInterface
   fun dnrManageRules(extId: String, scopeType: String, action: String, payloadJson: String): String {
     return extensionManager.manageDnrRules(extId, scopeType, action, payloadJson)
   }
