@@ -120,6 +120,7 @@ class TabRuntimeBridge(
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private val logSeq = AtomicLong(1L)
+  private val relaySeq = AtomicLong(1L)
   private val tabIdSeq = AtomicInteger(100)
   private val actionSeq = AtomicInteger(1)
 
@@ -169,8 +170,16 @@ class TabRuntimeBridge(
     extensionManager.onResolveTabRuntimeMessage = { slotIdx, extId, reqId, replyJson ->
       broadcastRelayToSlot(slotIdx, "resolve", extId, reqId, replyJson)
     }
-    extensionManager.onDispatchToTab = { slotIdx, extId, msgJson ->
-      broadcastRelayToSlot(slotIdx, "contentMsg", extId, msgJson)
+    extensionManager.onDispatchToTab = { slotIdx, extId, reqId, msgJson ->
+      broadcastRelayToSlot(slotIdx, "contentMsg", extId, reqId, msgJson)
+    }
+    extensionManager.onExecuteScriptInTab = { slotIdx, extId, allFrames, jsCode ->
+      pageWebViews.getOrNull(slotIdx)?.let { wv ->
+        wv.post { wv.evaluateJavascript(jsCode, null) }
+      }
+      if (allFrames) {
+        broadcastRelayToSlot(slotIdx, "execScript", extId, jsCode)
+      }
     }
     extensionManager.onEvaluateInMainFrame = { slotIdx, jsCode ->
       pageWebViews.getOrNull(slotIdx)?.let { wv ->
@@ -219,23 +228,24 @@ class TabRuntimeBridge(
   }
 
   private fun buildFrameRelayJs(action: String, extId: String, a: String, b: String = ""): String {
+    val uid = "r_${relaySeq.incrementAndGet()}"
     return """
-      (function(act, eid, a, b){
+      (function(act, uid, eid, a, b){
         if (act === 'storage' && window.__atNotifyStorageChanged) window.__atNotifyStorageChanged(eid, a);
         if (act === 'resolve' && window.__atResolveRuntimeReply) window.__atResolveRuntimeReply(eid, a, b);
-        if (act === 'contentMsg' && window.__atDispatchToContent) window.__atDispatchToContent(eid, a);
+        if (act === 'contentMsg' && window.__atDispatchToContent) window.__atDispatchToContent(eid, a, b);
         function relay(win){
           try {
             for (var i = 0; i < win.frames.length; i++) {
               try {
-                win.frames[i].postMessage({ __atExtRelay: act, extId: eid, a: a, b: b }, '*');
+                win.frames[i].postMessage({ __atExtRelay: act, uid: uid, extId: eid, a: a, b: b }, '*');
                 relay(win.frames[i]);
               } catch(e){}
             }
           } catch(e){}
         }
         relay(window);
-      })(${JSONObject.quote(action)}, ${JSONObject.quote(extId)}, ${JSONObject.quote(a)}, ${JSONObject.quote(b)});
+      })(${JSONObject.quote(action)}, ${JSONObject.quote(uid)}, ${JSONObject.quote(extId)}, ${JSONObject.quote(a)}, ${JSONObject.quote(b)});
     """.trimIndent()
   }
 
@@ -337,7 +347,7 @@ class TabRuntimeBridge(
 
             override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
               if (consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                val msg = consoleMessage.message().orEmpty().take(180)
+                val msg = consoleMessage.message().orEmpty().take(300)
                 if (msg.isNotBlank()) {
                   appendLog(slotIndex, "[WebErr] $msg")
                 }

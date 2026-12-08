@@ -49,7 +49,12 @@ class ExtensionJsBridge(
 
   @JavascriptInterface
   fun sendTabMessage(extId: String, targetTabIndex: Int, messageJson: String) {
-    extensionManager.dispatchMessageToTab(extId, targetTabIndex, messageJson)
+    extensionManager.dispatchMessageToTab(extId, targetTabIndex, "", messageJson)
+  }
+
+  @JavascriptInterface
+  fun sendTabMessageAsync(extId: String, targetTabIndex: Int, reqId: String, messageJson: String) {
+    extensionManager.dispatchMessageToTab(extId, targetTabIndex, reqId, messageJson)
   }
 
   @JavascriptInterface
