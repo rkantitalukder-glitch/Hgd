@@ -126,7 +126,11 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
   }
 
   fun toggleZoom(slotIndex: Int) {
-    _zoomedTabIndex.value = if (_zoomedTabIndex.value == slotIndex) null else slotIndex
+    val next = if (_zoomedTabIndex.value == slotIndex) null else slotIndex
+    _zoomedTabIndex.value = next
+    if (next != null) {
+      tabBridge.setActiveSlot(next)
+    }
   }
 
   fun exitZoom() {
@@ -191,11 +195,16 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
       settings.apply {
         javaScriptEnabled = true
         domStorageEnabled = true
+        databaseEnabled = true
+        allowFileAccess = true
+        allowContentAccess = true
         cacheMode = WebSettings.LOAD_NO_CACHE
         mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         setSupportZoom(false)
         builtInZoomControls = false
         displayZoomControls = false
+        val baseUa = userAgentString ?: ""
+        userAgentString = baseUa.replace("; wv)", ")").replace(" wv", "")
       }
       addJavascriptInterface(ExtensionJsBridge(-1, extensionManager), "__AT_EXT_BRIDGE__")
 

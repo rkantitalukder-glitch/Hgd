@@ -2,6 +2,7 @@ package com.example.engine
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -151,6 +152,8 @@ class ExtensionManager(private val context: Context) {
     val slotIndex: Int,
     val reqId: String,
     val msgJson: String,
+    val frameId: Int = 0,
+    val frameUrl: String = "",
   )
 
   private data class PendingDispatch(
@@ -173,10 +176,15 @@ class ExtensionManager(private val context: Context) {
   private val bgWebViews = ConcurrentHashMap<String, WebView>()
   private val bgReadyFlags = ConcurrentHashMap<String, Boolean>()
   private val offscreenWebViews = ConcurrentHashMap<String, WebView>()
+  private val offscreenReadyFlags = ConcurrentHashMap<String, Boolean>()
   private val pendingBgMessages = ConcurrentHashMap<String, ConcurrentLinkedQueue<PendingBgMessage>>()
+  private val pendingOffscreenMessages = ConcurrentHashMap<String, ConcurrentLinkedQueue<PendingBgMessage>>()
   private val pendingDispatches = ConcurrentHashMap<String, PendingDispatch>()
   private val resolvedRuntimeReplies = ConcurrentHashMap<String, String>()
   private val resolvedFetchReplies = ConcurrentHashMap<String, String>()
+  private val dynamicContentScripts = ConcurrentHashMap<String, MutableList<ContentScriptRule>>()
+  private val dynamicDnrRules = ConcurrentHashMap<String, MutableList<Pair<Int, DnrQueryRedirectRule>>>()
+  private val sessionDnrRules = ConcurrentHashMap<String, MutableList<Pair<Int, DnrQueryRedirectRule>>>()
   private var activePopupRef: WeakReference<Pair<String, WebView>>? = null
 
   private val _extensions = MutableStateFlow<List<InstalledExtension>>(emptyList())
@@ -192,9 +200,11 @@ class ExtensionManager(private val context: Context) {
   var onExtensionLog: ((slotIndex: Int, level: String, message: String) -> Unit)? = null
   var onStorageChanged: ((extId: String, changesJson: String) -> Unit)? = null
   var onTabUrlsProvider: (() -> List<String>)? = null
+  var onActiveTabIndexProvider: (() -> Int)? = null
+  var onCaptureTabProvider: ((slotIndex: Int, format: String, quality: Int, callback: (String?) -> Unit) -> Unit)? = null
   var onResolveTabRuntimeMessage: ((slotIndex: Int, extId: String, reqId: String, replyJson: String) -> Unit)? = null
-  var onDispatchToTab: ((slotIndex: Int, extId: String, reqId: String, messageJson: String) -> Unit)? = null
-  var onExecuteScriptInTab: ((slotIndex: Int, extId: String, allFrames: Boolean, jsCode: String) -> Unit)? = null
+  var onDispatchToTab: ((slotIndex: Int, extId: String, reqId: String, targetFrameId: Int, messageJson: String) -> Unit)? = null
+  var onExecuteScriptInTab: ((slotIndex: Int, extId: String, allFrames: Boolean, targetFrameId: Int, jsCode: String) -> Unit)? = null
   var onEvaluateInMainFrame: ((slotIndex: Int, jsCode: String) -> Unit)? = null
 
   init {
@@ -438,6 +448,9 @@ class ExtensionManager(private val context: Context) {
               cssFiles = jsonToList(cs.optJSONArray("css")).map(::cleanRelativePath),
               runAt = cs.optString("run_at", "document_idle"),
               allFrames = cs.optBoolean("all_frames", false),
+              matchAboutBlank = cs.optBoolean("match_about_blank", false) || cs.optBoolean("match_origin_as_fallback", false),
+              includeGlobs = jsonToList(cs.optJSONArray("include_globs")),
+              excludeGlobs = jsonToList(cs.optJSONArray("exclude_globs")),
             )
           )
         }
@@ -523,42 +536,10 @@ class ExtensionManager(private val context: Context) {
         bgWebViews[ext.id] = wv
         bgContainer.addView(wv, FrameLayout.LayoutParams(1, 1))
 
-        val shimScript = buildExtensionRuntimeShimJs(ext, isBackground = true)
-        val shimTag = "<script>${safeInlineScript(shimScript)}</script>"
-        val (baseUrl, html) =
-          if (!ext.backgroundPage.isNullOrBlank()) {
-            val rawPage =
-              readTextAsset(ext.id, ext.backgroundPage).orEmpty()
-                .replace(
-                  Regex("<meta[^>]*http-equiv\\s*=\\s*[\"']?Content-Security-Policy[\"']?[^>]*>", RegexOption.IGNORE_CASE),
-                  "",
-                )
-            "$VIRTUAL_ASSET_ORIGIN/${ext.id}/${cleanRelativePath(ext.backgroundPage)}" to
-              injectHeadTag(rawPage, shimTag)
-          } else {
-            val scriptsHtml =
-              ext.backgroundScripts.joinToString("\n") { rel ->
-                val cleanRel = cleanRelativePath(rel)
-                val js = readTextAsset(ext.id, cleanRel).orEmpty()
-                val looksModule =
-                  ext.backgroundModule ||
-                    Regex("(?m)^\\s*(?:import\\s+(?:[\\w*{]|['\"])|export\\s+(?:default|const|let|var|function|class|\\{|\\*))")
-                      .containsMatchIn(js)
-                val typeAttr = if (looksModule) " type=\"module\"" else ""
-                "<script$typeAttr src=\"$VIRTUAL_ASSET_ORIGIN/${ext.id}/$cleanRel\"></script>"
-              }
-            val generated =
-              """
-              <!DOCTYPE html><html><head><meta charset="utf-8">
-              $shimTag
-              </head><body>
-              $scriptsHtml
-              </body></html>
-              """.trimIndent()
-            "$VIRTUAL_ASSET_ORIGIN/${ext.id}/_bg_runtime.html" to generated
-          }
-
-        wv.loadDataWithBaseURL(baseUrl, html, "text/html", "UTF-8", null)
+        val entryPath =
+          if (!ext.backgroundPage.isNullOrBlank()) cleanRelativePath(ext.backgroundPage)
+          else "_bg_runtime.html"
+        wv.loadUrl("$VIRTUAL_ASSET_ORIGIN/${ext.id}/$entryPath")
         emitLog(0, "INFO", "[Ext:${ext.name}] Background runtime started")
       }
     }
@@ -583,10 +564,11 @@ class ExtensionManager(private val context: Context) {
   private fun createWorkerContextWebView(
     ext: InstalledExtension,
     markBgReadyOnFinish: Boolean = false,
+    markOffscreenReadyOnFinish: Boolean = false,
     fireInstallOnLoad: Boolean = false,
   ): WebView {
+    val shimScript = buildExtensionRuntimeShimJs(ext, isBackground = true)
     return WebView(context).apply {
-      setLayerType(View.LAYER_TYPE_SOFTWARE, null)
       setBackgroundColor(0x00000000)
       if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
         runCatching {
@@ -597,12 +579,33 @@ class ExtensionManager(private val context: Context) {
       settings.apply {
         javaScriptEnabled = true
         domStorageEnabled = true
+        databaseEnabled = true
+        allowFileAccess = true
+        allowContentAccess = true
         cacheMode = WebSettings.LOAD_NO_CACHE
         mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         javaScriptCanOpenWindowsAutomatically = true
         mediaPlaybackRequiresUserGesture = false
+        val baseUa = userAgentString ?: ""
+        userAgentString = baseUa.replace("; wv)", ")").replace(" wv", "")
+      }
+      runCatching {
+        val cm =
+          if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            ProfileStore.getInstance().getOrCreateProfile("meta_workers").cookieManager
+          } else {
+            CookieManager.getInstance()
+          }
+        cm.setAcceptCookie(true)
+        cm.setAcceptThirdPartyCookies(this, true)
       }
       addJavascriptInterface(ExtensionJsBridge(-1, this@ExtensionManager), "__AT_EXT_BRIDGE__")
+
+      if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+        runCatching {
+          WebViewCompat.addDocumentStartJavaScript(this, shimScript, setOf("*"))
+        }
+      }
 
       webChromeClient =
         object : WebChromeClient() {
@@ -625,29 +628,41 @@ class ExtensionManager(private val context: Context) {
             request: WebResourceRequest,
           ): WebResourceResponse? = interceptRequest(request)
 
+          override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+            if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+              view.evaluateJavascript(shimScript, null)
+            }
+          }
+
           override fun onPageFinished(view: WebView, url: String?) {
             super.onPageFinished(view, url)
             view.postDelayed(
               {
-                val storageEmpty = loadStorageMap(ext.id).isEmpty()
-                if (fireInstallOnLoad || storageEmpty) {
-                  view.evaluateJavascript(
-                    "window.__atFireOnInstalled && window.__atFireOnInstalled('install');",
-                    null,
-                  )
-                } else {
-                  view.evaluateJavascript(
-                    "window.__atFireOnStartup && window.__atFireOnStartup();",
-                    null,
-                  )
+                if (markBgReadyOnFinish) {
+                  val storageEmpty = loadStorageMap(ext.id).isEmpty()
+                  if (fireInstallOnLoad || storageEmpty) {
+                    view.evaluateJavascript(
+                      "window.__atFireOnInstalled && window.__atFireOnInstalled('install');",
+                      null,
+                    )
+                  } else {
+                    view.evaluateJavascript(
+                      "window.__atFireOnStartup && window.__atFireOnStartup();",
+                      null,
+                    )
+                  }
+                  if (bgWebViews[ext.id] === view && bgReadyFlags[ext.id] != true) {
+                    bgReadyFlags[ext.id] = true
+                    flushPendingBgMessages(ext.id)
+                    emitLog(0, "INFO", "[Ext:${ext.name}] Background ready")
+                  }
                 }
-                if (markBgReadyOnFinish && bgWebViews[ext.id] === view && bgReadyFlags[ext.id] != true) {
-                  bgReadyFlags[ext.id] = true
-                  flushPendingBgMessages(ext.id)
-                  emitLog(0, "INFO", "[Ext:${ext.name}] Background ready")
+                if (markOffscreenReadyOnFinish && offscreenWebViews[ext.id] === view) {
+                  offscreenReadyFlags[ext.id] = true
+                  flushPendingOffscreenMessages(ext.id)
                 }
               },
-              120L,
+              140L,
             )
           }
 
@@ -665,6 +680,7 @@ class ExtensionManager(private val context: Context) {
                 syncBackgroundRunners()
               } else if (offscreenWebViews[ext.id] === view) {
                 offscreenWebViews.remove(ext.id)
+                offscreenReadyFlags.remove(ext.id)
                 bgContainer.removeView(view)
                 runCatching { view.destroy() }
               }
@@ -680,25 +696,20 @@ class ExtensionManager(private val context: Context) {
     mainHandler.post {
       closeOffscreenWebView(extId)
       runCatching {
+        offscreenReadyFlags[extId] = false
         val cleanRel = cleanRelativePath(Uri.decode(relUrl.substringAfter("$VIRTUAL_ASSET_HOST/$extId/", relUrl)))
-        val rawHtml =
-          readTextAsset(extId, cleanRel).orEmpty()
-            .replace(
-              Regex("<meta[^>]*http-equiv\\s*=\\s*[\"']?Content-Security-Policy[\"']?[^>]*>", RegexOption.IGNORE_CASE),
-              "",
-            )
-        val shimTag = "<script>${safeInlineScript(buildExtensionRuntimeShimJs(ext, isBackground = true))}</script>"
-        val patched = injectHeadTag(rawHtml, shimTag)
-        val offWv = createWorkerContextWebView(ext)
+        val offWv = createWorkerContextWebView(ext, markOffscreenReadyOnFinish = true)
         offscreenWebViews[extId] = offWv
         bgContainer.addView(offWv, FrameLayout.LayoutParams(1, 1))
-        offWv.loadDataWithBaseURL("$VIRTUAL_ASSET_ORIGIN/$extId/$cleanRel", patched, "text/html", "UTF-8", null)
+        offWv.loadUrl("$VIRTUAL_ASSET_ORIGIN/$extId/$cleanRel")
         emitLog(0, "INFO", "[Ext:${ext.name}] Offscreen document loaded ($cleanRel)")
       }
     }
   }
 
   fun closeOffscreenWebView(extId: String) {
+    offscreenReadyFlags.remove(extId)
+    pendingOffscreenMessages.remove(extId)
     offscreenWebViews.remove(extId)?.let { wv ->
       mainHandler.post {
         bgContainer.removeView(wv)
@@ -716,21 +727,42 @@ class ExtensionManager(private val context: Context) {
     val queue = pendingBgMessages[extId] ?: return
     while (true) {
       val item = queue.poll() ?: break
-      dispatchRuntimeMessageToBackground(extId, item.slotIndex, item.reqId, item.msgJson)
+      dispatchRuntimeMessageToBackground(extId, item.slotIndex, item.reqId, item.msgJson, item.frameId, item.frameUrl)
     }
   }
 
-  fun dispatchRuntimeMessageToBackground(extId: String, slotIndex: Int, reqId: String, messageJson: String) {
+  private fun flushPendingOffscreenMessages(extId: String) {
+    val queue = pendingOffscreenMessages[extId] ?: return
+    val offWv = offscreenWebViews[extId] ?: return
+    while (true) {
+      val item = queue.poll() ?: break
+      val activeIdx = (onActiveTabIndexProvider?.invoke() ?: 0).coerceIn(0, 3)
+      val topUrl = (onTabUrlsProvider?.invoke()?.getOrNull(item.slotIndex.coerceIn(0, 3))) ?: "about:blank"
+      val callJs =
+        "window.__atDispatchBgMessage && window.__atDispatchBgMessage(${JSONObject.quote(item.reqId)}, ${item.slotIndex}, ${JSONObject.quote(item.msgJson)}, ${item.frameId}, ${JSONObject.quote(item.frameUrl)}, ${JSONObject.quote(topUrl)}, $activeIdx);"
+      offWv.post { offWv.evaluateJavascript(callJs, null) }
+    }
+  }
+
+  fun dispatchRuntimeMessageToBackground(
+    extId: String,
+    slotIndex: Int,
+    reqId: String,
+    messageJson: String,
+    frameId: Int = 0,
+    frameUrl: String = "",
+  ) {
     val bgWv = bgWebViews[extId]
     val offWv = offscreenWebViews[extId]
     val isBgReady = bgWv != null && bgReadyFlags[extId] == true
+    val isOffReady = offWv != null && offscreenReadyFlags[extId] == true
     val hasBgSpec =
       _extensions.value.any {
         it.id == extId && it.enabled && (it.backgroundScripts.isNotEmpty() || !it.backgroundPage.isNullOrBlank())
       }
-    if (!isBgReady && offWv == null && (bgWv != null || hasBgSpec)) {
+    if (!isBgReady && !isOffReady && (bgWv != null || hasBgSpec)) {
       pendingBgMessages.getOrPut(extId) { ConcurrentLinkedQueue() }
-        .add(PendingBgMessage(slotIndex, reqId, messageJson))
+        .add(PendingBgMessage(slotIndex, reqId, messageJson, frameId, frameUrl))
       if (bgWv == null) {
         mainHandler.post { syncBackgroundRunners() }
       }
@@ -738,16 +770,37 @@ class ExtensionManager(private val context: Context) {
     }
     val targets = mutableListOf<WebView>()
     if (bgWv != null && isBgReady) targets.add(bgWv)
-    if (offWv != null) targets.add(offWv)
+    if (offWv != null) {
+      if (isOffReady) {
+        targets.add(offWv)
+      } else {
+        pendingOffscreenMessages.getOrPut(extId) { ConcurrentLinkedQueue() }
+          .add(PendingBgMessage(slotIndex, reqId, messageJson, frameId, frameUrl))
+      }
+    }
     if (targets.isEmpty()) {
       resolveRuntimeReply(extId, slotIndex, reqId, "null")
       return
     }
+    val activeIdx = (onActiveTabIndexProvider?.invoke() ?: 0).coerceIn(0, 3)
+    val effectiveSlot = if (slotIndex in 0..3) slotIndex else activeIdx
+    val topUrl = (onTabUrlsProvider?.invoke()?.getOrNull(effectiveSlot)) ?: "about:blank"
     pendingDispatches[reqId] = PendingDispatch(extId, slotIndex, AtomicInteger(targets.size))
     val callJs =
-      "window.__atDispatchBgMessage && window.__atDispatchBgMessage(${JSONObject.quote(reqId)}, $slotIndex, ${JSONObject.quote(messageJson)});"
+      "window.__atDispatchBgMessage && window.__atDispatchBgMessage(${JSONObject.quote(reqId)}, $slotIndex, ${JSONObject.quote(messageJson)}, $frameId, ${JSONObject.quote(frameUrl)}, ${JSONObject.quote(topUrl)}, $activeIdx);"
     for (target in targets) {
       target.post { target.evaluateJavascript(callJs, null) }
+    }
+  }
+
+  fun notifyTabLifecycle(slotIndex: Int, status: String, url: String) {
+    if (slotIndex !in 0..3 || !url.startsWith("http")) return
+    val tabId = 1000 + slotIndex
+    val activeIdx = (onActiveTabIndexProvider?.invoke() ?: 0).coerceIn(0, 3)
+    val js =
+      "window.__atNotifyTabEvent && window.__atNotifyTabEvent($tabId, $slotIndex, ${JSONObject.quote(status)}, ${JSONObject.quote(url)}, ${slotIndex == activeIdx});"
+    for (wv in bgWebViews.values) {
+      wv.post { wv.evaluateJavascript(js, null) }
     }
   }
 
@@ -796,22 +849,87 @@ class ExtensionManager(private val context: Context) {
 
   fun takeRuntimeReply(reqId: String): String? = resolvedRuntimeReplies.remove(reqId)
 
-  fun dispatchMessageToTab(extId: String, targetTabIndex: Int, reqId: String, messageJson: String) {
-    val slot = if (targetTabIndex in 0..3) targetTabIndex else 0
-    onDispatchToTab?.invoke(slot, extId, reqId, messageJson)
+  fun dispatchMessageToTab(
+    extId: String,
+    targetTabIndex: Int,
+    reqId: String,
+    messageJson: String,
+    targetFrameId: Int = -1,
+  ) {
+    val activeIdx = (onActiveTabIndexProvider?.invoke() ?: 0).coerceIn(0, 3)
+    val slot = if (targetTabIndex in 0..3) targetTabIndex else activeIdx
+    onDispatchToTab?.invoke(slot, extId, reqId, targetFrameId, messageJson)
   }
 
   fun queryTabsJson(): String {
     val urls = onTabUrlsProvider?.invoke() ?: List(4) { "about:blank" }
+    val activeIdx = (onActiveTabIndexProvider?.invoke() ?: 0).coerceIn(0, (urls.size - 1).coerceAtLeast(0))
     val arr = JSONArray()
     for (i in urls.indices) {
+      val u = urls[i]
       arr.put(
         JSONObject().apply {
           put("id", 1000 + i)
           put("windowId", 1)
           put("index", i)
-          put("active", i == 0)
-          put("url", urls[i])
+          put("active", i == activeIdx)
+          put("highlighted", i == activeIdx)
+          put("status", "complete")
+          put("url", u)
+        }
+      )
+    }
+    return arr.toString()
+  }
+
+  fun captureVisibleTabAsync(extId: String, reqId: String, tabId: Int, format: String, quality: Int) {
+    val activeIdx = (onActiveTabIndexProvider?.invoke() ?: 0).coerceIn(0, 3)
+    val slot = if (tabId >= 1000) (tabId - 1000) % 4 else activeIdx
+    val provider = onCaptureTabProvider
+    if (provider == null) {
+      resolveRuntimeReply(extId, -1, reqId, "null")
+      return
+    }
+    provider.invoke(slot, format, quality) { dataUrl ->
+      val reply = if (dataUrl.isNullOrBlank()) "null" else JSONObject.quote(dataUrl)
+      resolveRuntimeReply(extId, -1, reqId, reply)
+    }
+  }
+
+  fun getContextsJson(extId: String, filterJson: String): String {
+    val filter = runCatching { JSONObject(filterJson) }.getOrNull()
+    val wantedTypes =
+      filter?.optJSONArray("contextTypes")?.let { arr ->
+        (0 until arr.length()).map { arr.optString(it).uppercase(Locale.US) }.toSet()
+      } ?: emptySet()
+    val arr = JSONArray()
+    if (bgWebViews.containsKey(extId) && (wantedTypes.isEmpty() || "BACKGROUND" in wantedTypes)) {
+      arr.put(
+        JSONObject().apply {
+          put("contextType", "BACKGROUND")
+          put("contextId", "bg_$extId")
+          put("documentUrl", "$VIRTUAL_ASSET_ORIGIN/$extId/_bg_runtime.html")
+          put("documentOrigin", VIRTUAL_ASSET_ORIGIN)
+        }
+      )
+    }
+    if (offscreenWebViews.containsKey(extId) && (wantedTypes.isEmpty() || "OFFSCREEN_DOCUMENT" in wantedTypes)) {
+      arr.put(
+        JSONObject().apply {
+          put("contextType", "OFFSCREEN_DOCUMENT")
+          put("contextId", "offscreen_$extId")
+          put("documentUrl", offscreenWebViews[extId]?.url ?: "$VIRTUAL_ASSET_ORIGIN/$extId/offscreen.html")
+          put("documentOrigin", VIRTUAL_ASSET_ORIGIN)
+        }
+      )
+    }
+    if (activePopupRef?.get()?.first == extId && (wantedTypes.isEmpty() || "POPUP" in wantedTypes)) {
+      arr.put(
+        JSONObject().apply {
+          put("contextType", "POPUP")
+          put("contextId", "popup_$extId")
+          put("documentUrl", activePopupRef?.get()?.second?.url ?: "$VIRTUAL_ASSET_ORIGIN/$extId/popup.html")
+          put("documentOrigin", VIRTUAL_ASSET_ORIGIN)
         }
       )
     }
@@ -825,6 +943,7 @@ class ExtensionManager(private val context: Context) {
     method: String,
     headersJson: String,
     body: String,
+    bodyIsBase64: Boolean = false,
   ) {
     scope.launch {
       val resultJson =
@@ -838,7 +957,7 @@ class ExtensionManager(private val context: Context) {
               hMap[k] = obj.optString(k)
             }
           }
-          val resp = NativeHttpClient.execute(url, method, hMap, body)
+          val resp = NativeHttpClient.execute(url, method, hMap, body, bodyIsBase64 = bodyIsBase64)
           val b64 = Base64.encodeToString(resp.bodyBytes, Base64.NO_WRAP)
           JSONObject()
             .apply {
@@ -871,9 +990,20 @@ class ExtensionManager(private val context: Context) {
   fun takeFetchReply(reqId: String): String? = resolvedFetchReplies.remove(reqId)
 
   fun evalAssetInMainFrame(slotIndex: Int, extId: String, relPath: String) {
+    evalRuleInMainFrame(slotIndex, extId, JSONArray().put(relPath).toString())
+  }
+
+  fun evalRuleInMainFrame(slotIndex: Int, extId: String, filesJson: String) {
     if (slotIndex !in 0..3) return
     val ext = _extensions.value.firstOrNull { it.id == extId && it.enabled } ?: return
-    val code = readTextAsset(extId, relPath) ?: return
+    val filesArr = runCatching { JSONArray(filesJson) }.getOrNull() ?: return
+    val combined = StringBuilder()
+    for (i in 0 until filesArr.length()) {
+      val rel = filesArr.optString(i)
+      val code = readTextAsset(extId, rel) ?: continue
+      combined.append(sanitizeJsLineSeparators(code)).append("\n;\n")
+    }
+    if (combined.isEmpty()) return
     val manifestObj = runCatching { JSONObject(ext.manifestJson) }.getOrNull()
       ?: JSONObject().put("name", ext.name).put("version", ext.version)
     val i18nMap = loadI18nMessages(ext)
@@ -881,16 +1011,141 @@ class ExtensionManager(private val context: Context) {
       """
       (function(){
         try {
-          var __c = window.__atBuildChromeShim ? window.__atBuildChromeShim(${JSONObject.quote(extId)}, ${manifestObj}, ${i18nMap}, false) : (window.chrome || {});
+          var __c = window.__atBuildChromeShim ? window.__atBuildChromeShim(${JSONObject.quote(extId)}, ${sanitizeJsLineSeparators(manifestObj.toString())}, ${sanitizeJsLineSeparators(i18nMap.toString())}, false) : (window.chrome || {});
           (function(chrome, browser){
-            ${sanitizeJsLineSeparators(code)}
+            $combined
           })(__c, __c);
         } catch(e) {
-          try { window.__AT_EXT_BRIDGE__ && window.__AT_EXT_BRIDGE__.logEvent(${JSONObject.quote(extId)}, 'ERROR', 'MainFrameEval error ($relPath): ' + (e && e.message || e)); } catch(_){}
+          try { window.__AT_EXT_BRIDGE__ && window.__AT_EXT_BRIDGE__.logEvent(${JSONObject.quote(extId)}, 'ERROR', 'MainFrameEval error: ' + (e && e.message || e)); } catch(_){}
         }
       })();
       """.trimIndent()
     onEvaluateInMainFrame?.invoke(slotIndex, wrapped)
+  }
+
+  fun manageDynamicContentScripts(extId: String, action: String, payloadJson: String): String {
+    val list = dynamicContentScripts.getOrPut(extId) { mutableListOf() }
+    synchronized(list) {
+      when (action.lowercase(Locale.US)) {
+        "register", "update" -> {
+          val arr = runCatching { JSONArray(payloadJson) }.getOrNull() ?: return "[]"
+          for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val dId = obj.optString("id").ifBlank { "dyn_${i}_${System.currentTimeMillis()}" }
+            list.removeAll { it.dynamicId == dId }
+            list.add(
+              ContentScriptRule(
+                matches = jsonToList(obj.optJSONArray("matches")),
+                excludeMatches = jsonToList(obj.optJSONArray("excludeMatches")),
+                jsFiles = jsonToList(obj.optJSONArray("js")).map(::cleanRelativePath),
+                cssFiles = jsonToList(obj.optJSONArray("css")).map(::cleanRelativePath),
+                runAt = obj.optString("runAt", "document_idle"),
+                allFrames = obj.optBoolean("allFrames", false),
+                matchAboutBlank = obj.optBoolean("matchOriginAsFallback", false),
+                dynamicId = dId,
+              )
+            )
+          }
+          bumpRevision()
+          return "[]"
+        }
+        "unregister" -> {
+          val obj = runCatching { JSONObject(payloadJson) }.getOrNull()
+          val ids = jsonToList(obj?.optJSONArray("ids")).toSet()
+          if (ids.isEmpty()) list.clear() else list.removeAll { it.dynamicId in ids }
+          bumpRevision()
+          return "[]"
+        }
+        "get" -> {
+          val arr = JSONArray()
+          for (rule in list) {
+            arr.put(
+              JSONObject().apply {
+                put("id", rule.dynamicId.orEmpty())
+                put("matches", JSONArray(rule.matches))
+                put("excludeMatches", JSONArray(rule.excludeMatches))
+                put("js", JSONArray(rule.jsFiles))
+                put("css", JSONArray(rule.cssFiles))
+                put("runAt", rule.runAt)
+                put("allFrames", rule.allFrames)
+              }
+            )
+          }
+          return arr.toString()
+        }
+        else -> return "[]"
+      }
+    }
+  }
+
+  fun manageDnrRules(extId: String, scopeType: String, action: String, payloadJson: String): String {
+    val store = if (scopeType == "session") sessionDnrRules else dynamicDnrRules
+    val list = store.getOrPut(extId) { mutableListOf() }
+    synchronized(list) {
+      when (action.lowercase(Locale.US)) {
+        "update" -> {
+          val obj = runCatching { JSONObject(payloadJson) }.getOrNull() ?: return "[]"
+          val removeIds = jsonToList(obj.optJSONArray("removeRuleIds")).mapNotNull { it.toIntOrNull() }.toSet()
+          val removeArr = obj.optJSONArray("removeRuleIds")
+          val removeIntSet = mutableSetOf<Int>()
+          removeIntSet.addAll(removeIds)
+          if (removeArr != null) {
+            for (i in 0 until removeArr.length()) removeIntSet.add(removeArr.optInt(i))
+          }
+          if (removeIntSet.isNotEmpty()) {
+            list.removeAll { it.first in removeIntSet }
+          }
+          val addArr = obj.optJSONArray("addRules")
+          if (addArr != null) {
+            for (i in 0 until addArr.length()) {
+              val rule = addArr.optJSONObject(i) ?: continue
+              val id = rule.optInt("id", i + 1)
+              val act = rule.optJSONObject("action") ?: continue
+              if (!act.optString("type").equals("redirect", ignoreCase = true)) continue
+              val paramsArr =
+                act.optJSONObject("redirect")
+                  ?.optJSONObject("transform")
+                  ?.optJSONObject("queryTransform")
+                  ?.optJSONArray("addOrReplaceParams")
+                  ?: continue
+              val qp = LinkedHashMap<String, String>()
+              for (k in 0 until paramsArr.length()) {
+                val pObj = paramsArr.optJSONObject(k) ?: continue
+                val pKey = pObj.optString("key")
+                val pVal = pObj.optString("value")
+                if (pKey.isNotBlank()) qp[pKey] = pVal
+              }
+              if (qp.isEmpty()) continue
+              val cond = rule.optJSONObject("condition") ?: continue
+              val rx =
+                cond.optString("regexFilter").ifBlank {
+                  val uf = cond.optString("urlFilter")
+                  if (uf.isNotBlank()) convertDnrUrlFilterToRegex(uf) else ""
+                }
+              if (rx.isBlank()) continue
+              val rTypes = jsonToList(cond.optJSONArray("resourceTypes"))
+              list.removeAll { it.first == id }
+              list.add(id to DnrQueryRedirectRule(rx, rTypes, qp))
+            }
+          }
+          bumpRevision()
+          return "[]"
+        }
+        "get" -> {
+          val arr = JSONArray()
+          for ((id, rule) in list) {
+            arr.put(
+              JSONObject().apply {
+                put("id", id)
+                put("condition", JSONObject().put("regexFilter", rule.regexFilter))
+              }
+            )
+          }
+          return arr.toString()
+        }
+        else -> return "[]"
+      }
+    }
   }
 
   fun executeScriptingInTab(
@@ -898,16 +1153,28 @@ class ExtensionManager(private val context: Context) {
     reqId: String,
     targetTabId: Int,
     allFrames: Boolean,
+    frameIdsJson: String,
     funcStr: String,
     argsJson: String,
     filesJson: String,
   ) {
-    val slot = if (targetTabId >= 1000) (targetTabId - 1000) % 4 else 0
+    val activeIdx = (onActiveTabIndexProvider?.invoke() ?: 0).coerceIn(0, 3)
+    val slot = if (targetTabId >= 1000) (targetTabId - 1000) % 4 else activeIdx
     val ext = _extensions.value.firstOrNull { it.id == extId && it.enabled }
     if (ext == null) {
       resolveRuntimeReply(extId, -1, reqId, "[]")
       return
     }
+    val frameIds = mutableListOf<Int>()
+    runCatching {
+      val arr = JSONArray(frameIdsJson)
+      for (i in 0 until arr.length()) {
+        frameIds.add(arr.optInt(i, -1))
+      }
+    }
+    val targetSpecificNonTopFrame = frameIds.firstOrNull { it > 0 } ?: -1
+    val runAllFrames = allFrames || targetSpecificNonTopFrame > 0
+
     val manifestObj = runCatching { JSONObject(ext.manifestJson) }.getOrNull()
       ?: JSONObject().put("name", ext.name).put("version", ext.version)
     val i18nMap = loadI18nMessages(ext)
@@ -938,10 +1205,15 @@ class ExtensionManager(private val context: Context) {
         """
         (function(){
           try {
-            var __fn = ($funcStr);
-            var __args = ${sanitizeJsLineSeparators(argsJson.ifBlank { "[]" })};
-            __fn.apply(null, __args);
-          } catch(e){}
+            var __c = window.__atBuildChromeShim ? window.__atBuildChromeShim(${JSONObject.quote(extId)}, ${sanitizeJsLineSeparators(manifestObj.toString())}, ${sanitizeJsLineSeparators(i18nMap.toString())}, false) : (window.chrome || {});
+            (function(chrome, browser){
+              var __fn = ($funcStr);
+              var __args = ${sanitizeJsLineSeparators(argsJson.ifBlank { "[]" })};
+              __fn.apply(null, __args);
+            })(__c, __c);
+          } catch(e){
+            try { window.__AT_EXT_BRIDGE__ && window.__AT_EXT_BRIDGE__.logEvent(${JSONObject.quote(extId)}, 'ERROR', 'Scripting func error: ' + (e && e.message || e)); } catch(_){}
+          }
         })();
         """.trimIndent()
       } else {
@@ -950,7 +1222,7 @@ class ExtensionManager(private val context: Context) {
     if (js.isNotBlank()) {
       val executor = onExecuteScriptInTab
       if (executor != null) {
-        executor.invoke(slot, extId, allFrames, js)
+        executor.invoke(slot, extId, runAllFrames, targetSpecificNonTopFrame, js)
       } else {
         onEvaluateInMainFrame?.invoke(slot, js)
       }
@@ -1151,6 +1423,9 @@ class ExtensionManager(private val context: Context) {
     storageLocks.remove(extId)
     runtimeKvGlobal.remove(extId)
     runtimeKvTabScoped.keys.filter { it.startsWith("${extId}:") }.forEach { runtimeKvTabScoped.remove(it) }
+    dynamicContentScripts.remove(extId)
+    dynamicDnrRules.remove(extId)
+    sessionDnrRules.remove(extId)
     if (target != null) {
       runCatching { File(target.directoryPath).deleteRecursively() }
     }
@@ -1263,8 +1538,41 @@ class ExtensionManager(private val context: Context) {
     val extId = rawPath.substring(0, slashIdx)
     val relPath = rawPath.substring(slashIdx + 1)
 
-    val bytes = readBytesAsset(extId, relPath) ?: return null
+    if (relPath.equals("_bg_runtime.html", ignoreCase = true)) {
+      val ext = _extensions.value.firstOrNull { it.id.equals(extId, ignoreCase = true) } ?: return null
+      val scriptsHtml =
+        ext.backgroundScripts.joinToString("\n") { rel ->
+          val cleanRel = cleanRelativePath(rel)
+          val js = readTextAsset(ext.id, cleanRel).orEmpty()
+          val looksModule =
+            ext.backgroundModule ||
+              Regex("(?m)^\\s*(?:import\\s+(?:[\\w*{]|['\"])|export\\s+(?:default|const|let|var|function|class|\\{|\\*))")
+                .containsMatchIn(js)
+          val typeAttr = if (looksModule) " type=\"module\"" else ""
+          "<script$typeAttr src=\"$VIRTUAL_ASSET_ORIGIN/${ext.id}/$cleanRel\"></script>"
+        }
+      val html =
+        """
+        <!DOCTYPE html><html><head><meta charset="utf-8"></head><body>
+        $scriptsHtml
+        </body></html>
+        """.trimIndent()
+      return WebResourceResponse("text/html", "UTF-8", 200, "OK", corsHeaders, ByteArrayInputStream(html.toByteArray(Charsets.UTF_8)))
+    }
+
+    val rawBytes = readBytesAsset(extId, relPath) ?: return null
     val mime = guessMimeType(relPath)
+    val bytes =
+      if (mime == "text/html") {
+        rawBytes.toString(Charsets.UTF_8)
+          .replace(
+            Regex("<meta[^>]*http-equiv\\s*=\\s*[\"']?Content-Security-Policy[\"']?[^>]*>", RegexOption.IGNORE_CASE),
+            "",
+          )
+          .toByteArray(Charsets.UTF_8)
+      } else {
+        rawBytes
+      }
     val encoding =
       if (
         mime.startsWith("text/") ||
@@ -1528,7 +1836,9 @@ class ExtensionManager(private val context: Context) {
 
     val allDnrRules =
       enabledExts.flatMap { ext ->
-        ext.dnrRedirectRules.map { rule ->
+        val dynRules = dynamicDnrRules[ext.id]?.map { it.second }.orEmpty()
+        val sesRules = sessionDnrRules[ext.id]?.map { it.second }.orEmpty()
+        (ext.dnrRedirectRules + dynRules + sesRules).map { rule ->
           JSONObject().apply {
             put("regexFilter", rule.regexFilter)
             put("resourceTypes", JSONArray(rule.resourceTypes))
@@ -1546,15 +1856,16 @@ class ExtensionManager(private val context: Context) {
       sb.append(buildDnrHookJs(dnrJson)).append("\n")
     }
 
-    // 2. Resilient window.fetch, XMLHttpRequest, and Worker fallbacks for https://ext-assets.local/<extId>/<path>
+    // 2. Resilient window.fetch, XMLHttpRequest, HTMLScriptElement CSP bypass, and Worker fallbacks for https://ext-assets.local/<extId>/<path>
     sb.append(buildFetchAndWorkerFallbackJs()).append("\n")
 
     // 3. Shared chrome.* shim factory + storage.onChanged + runtime reply + port + scripting relay
     sb.append(buildSharedShimFactoryJs()).append("\n")
 
-    // 4. Register each enabled extension's matching content scripts
+    // 4. Register each enabled extension's matching content scripts (manifest + scripting.registerContentScripts)
     for (ext in enabledExts) {
-      if (ext.contentScripts.isEmpty()) continue
+      val combinedRules = ext.contentScripts + dynamicContentScripts[ext.id].orEmpty()
+      if (combinedRules.isEmpty()) continue
       val manifestObj = runCatching { JSONObject(ext.manifestJson) }.getOrNull()
         ?: JSONObject().apply {
           put("manifest_version", 3)
@@ -1572,14 +1883,16 @@ class ExtensionManager(private val context: Context) {
       sb.append("  var __href = String(window.location.href || '');\n")
       sb.append("  var __isTop = (window === window.top);\n")
 
-      for ((ruleIdx, rule) in ext.contentScripts.withIndex()) {
+      for ((ruleIdx, rule) in combinedRules.withIndex()) {
         if (rule.matches.isEmpty()) continue
         val matchesJson = sanitizeJsLineSeparators(JSONArray(rule.matches).toString())
         val excludesJson = sanitizeJsLineSeparators(JSONArray(rule.excludeMatches).toString())
+        val incGlobsJson = sanitizeJsLineSeparators(JSONArray(rule.includeGlobs).toString())
+        val excGlobsJson = sanitizeJsLineSeparators(JSONArray(rule.excludeGlobs).toString())
 
         sb.append("  (function(){\n")
         sb.append("    if (!").append(rule.allFrames).append(" && !__isTop) return;\n")
-        sb.append("    if (!window.__atMatchesRule(__href, ").append(matchesJson).append(", ").append(excludesJson).append(")) return;\n")
+        sb.append("    if (!window.__atMatchesRule(__href, ").append(matchesJson).append(", ").append(excludesJson).append(", ").append(rule.matchAboutBlank).append(", ").append(incGlobsJson).append(", ").append(excGlobsJson).append(")) return;\n")
 
         val cssBlock = StringBuilder()
         for (cssRel in rule.cssFiles) {
@@ -1614,6 +1927,11 @@ class ExtensionManager(private val context: Context) {
         if (validFiles.isNotEmpty()) {
           val totalRuleBytes = validFiles.sumOf { it.second.size }
           val hasLargeFile = validFiles.any { it.second.size > INLINE_SCRIPT_MAX_BYTES }
+          val hasModuleSyntax = validFiles.any { (_, bytes) ->
+            val preview = bytes.take(minOf(bytes.size, 8192)).toByteArray().toString(Charsets.UTF_8)
+            Regex("(?m)^\\s*(?:import\\s+(?:[\\w*{]|['\"])|export\\s+(?:default|const|let|var|function|class|\\{|\\*))")
+              .containsMatchIn(preview)
+          }
           jsRunner.append("if (!window['$ruleKey']) {\n")
           jsRunner.append("  window['$ruleKey'] = true;\n")
           jsRunner.append("  var __B = window.__AT_EXT_BRIDGE__;\n")
@@ -1633,7 +1951,17 @@ class ExtensionManager(private val context: Context) {
           jsRunner.append("    }\n")
           jsRunner.append("  } catch(_){}\n")
 
-          if (!hasLargeFile && totalRuleBytes <= INLINE_SCRIPT_MAX_BYTES) {
+          if (hasModuleSyntax) {
+            for ((jsRel, _) in validFiles) {
+              val assetUrl = "$VIRTUAL_ASSET_ORIGIN/${ext.id}/${cleanRelativePath(jsRel)}"
+              jsRunner.append("  (function(){\n")
+              jsRunner.append("    var s = document.createElement('script');\n")
+              jsRunner.append("    s.type = 'module';\n")
+              jsRunner.append("    s.src = ").append(JSONObject.quote(assetUrl)).append(";\n")
+              jsRunner.append("    (document.head || document.documentElement).appendChild(s);\n")
+              jsRunner.append("  })();\n")
+            }
+          } else if (!hasLargeFile && totalRuleBytes <= INLINE_SCRIPT_MAX_BYTES) {
             // Execute all small scripts in this rule inside ONE shared scope (matching Chrome isolated world semantics)
             jsRunner.append("  try {\n")
             jsRunner.append("    (function(chrome, browser){\n")
@@ -1646,6 +1974,7 @@ class ExtensionManager(private val context: Context) {
             jsRunner.append("  } catch(e) { try { __B && __B.logEvent && __B.logEvent(EXT_ID, 'ERROR', 'CS error (rule $ruleIdx): ' + (e && e.message || e)); } catch(_){} }\n")
           } else {
             // Lazy-load large scripts (> 24 KB) via __AT_EXT_BRIDGE__ in ONE shared scope per rule
+            val validFileNamesJson = sanitizeJsLineSeparators(JSONArray(validFiles.map { it.first }).toString())
             jsRunner.append("  var __runRuleBridge = function(retryCount){\n")
             jsRunner.append("    var __br = window.__AT_EXT_BRIDGE__;\n")
             jsRunner.append("    if (!__br || !__br.readTextAsset) {\n")
@@ -1671,10 +2000,8 @@ class ExtensionManager(private val context: Context) {
             jsRunner.append("          var __fn = new Function('chrome', 'browser', __combined);\n")
             jsRunner.append("          __fn(__extChrome, __extChrome);\n")
             jsRunner.append("        } catch(evalErr) {\n")
-            jsRunner.append("          if (__isTop && __br.requestMainFrameEval) {\n")
-            for ((jsRel, _) in validFiles) {
-              jsRunner.append("            __br.requestMainFrameEval(EXT_ID, ").append(JSONObject.quote(jsRel)).append(");\n")
-            }
+            jsRunner.append("          if (__isTop && __br.requestMainFrameEvalFiles) {\n")
+            jsRunner.append("            __br.requestMainFrameEvalFiles(EXT_ID, ").append(JSONObject.quote(validFileNamesJson)).append(");\n")
             jsRunner.append("          } else {\n")
             jsRunner.append("            throw evalErr;\n")
             jsRunner.append("          }\n")
@@ -1866,9 +2193,36 @@ class ExtensionManager(private val context: Context) {
             var m = /^https:\/\/ext-assets\.local\/([^\/]+)\/(.+)$/i.exec(u);
             var B = window.__AT_EXT_BRIDGE__;
             if (m && B && B.readTextAsset && location.origin !== 'https://ext-assets.local') {
-              var code = B.readTextAsset(m[1], m[2].split('?')[0].split('#')[0]);
+              var relRaw = m[2].split('?')[0].split('#')[0];
+              var code = B.readTextAsset(m[1], relRaw);
               if (code) {
-                var blobUrl = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }));
+                var slashPos = relRaw.lastIndexOf('/');
+                var dirRel = slashPos >= 0 ? relRaw.slice(0, slashPos + 1) : '';
+                var baseDir = '$VIRTUAL_ASSET_ORIGIN/' + m[1] + '/' + dirRel;
+                var rewritten = code;
+                if (options && options.type === 'module') {
+                  rewritten = rewritten.replace(/(\bfrom\s*|import\s*\(\s*)(['"])(\.{1,2}\/[^'"]+)\2/g, function(all, prefix, q, rel) {
+                    try { return prefix + q + new URL(rel, baseDir).href + q; } catch(_) { return all; }
+                  });
+                }
+                var workerBoot =
+                  "(function(){\n" +
+                  "  var __b = " + JSON.stringify(baseDir) + ";\n" +
+                  "  var __res = function(x){ if (typeof x !== 'string') return x; if (/^(https?:|blob:|data:)/i.test(x)) return x; try { return new URL(x, __b).href; } catch(_){ return x; } };\n" +
+                  "  if (typeof self.importScripts === 'function') {\n" +
+                  "    var __oi = self.importScripts;\n" +
+                  "    self.importScripts = function(){ var a = []; for (var i = 0; i < arguments.length; i++) a.push(__res(arguments[i])); return __oi.apply(self, a); };\n" +
+                  "  }\n" +
+                  "  if (typeof self.fetch === 'function') {\n" +
+                  "    var __of = self.fetch;\n" +
+                  "    self.fetch = function(inp, init){ if (typeof inp === 'string') inp = __res(inp); else if (inp && inp.href) inp = __res(inp.href); return __of.call(self, inp, init); };\n" +
+                  "  }\n" +
+                  "  if (typeof self.XMLHttpRequest === 'function') {\n" +
+                  "    var __ox = self.XMLHttpRequest.prototype.open;\n" +
+                  "    self.XMLHttpRequest.prototype.open = function(m, url){ var args = Array.prototype.slice.call(arguments); if (typeof url === 'string') args[1] = __res(url); return __ox.apply(this, args); };\n" +
+                  "  }\n" +
+                  "})();\n";
+                var blobUrl = URL.createObjectURL(new Blob([workerBoot + rewritten], { type: 'application/javascript' }));
                 return new __OrigWorker(blobUrl, options);
               }
             }
@@ -1876,6 +2230,23 @@ class ExtensionManager(private val context: Context) {
           return new __OrigWorker(scriptURL, options);
         };
         window.Worker.prototype = __OrigWorker.prototype;
+      }
+
+      if (!window.__atScriptCspFallback) {
+        window.__atScriptCspFallback = true;
+        window.addEventListener('error', function(ev) {
+          var t = ev && ev.target;
+          if (!t || t.tagName !== 'SCRIPT') return;
+          var s = String(t.src || '');
+          var m = /^https:\/\/ext-assets\.local\/([^\/]+)\/(.+)$/i.exec(s);
+          if (!m) return;
+          if (window === window.top && window.__AT_EXT_BRIDGE__ && window.__AT_EXT_BRIDGE__.requestMainFrameEval) {
+            try {
+              window.__AT_EXT_BRIDGE__.requestMainFrameEval(m[1], m[2].split('?')[0].split('#')[0]);
+              setTimeout(function(){ try { t.dispatchEvent(new Event('load')); } catch(_){} }, 20);
+            } catch(_){}
+          }
+        }, true);
       }
 
       if (!window.__atReadExtAssetBytes) {
@@ -2003,6 +2374,7 @@ class ExtensionManager(private val context: Context) {
         };
 
         window.fetch = function(input, init) {
+          var isReq = typeof Request !== 'undefined' && input instanceof Request;
           var urlStr = typeof input === 'string' ? input : ((input && (input.href || input.url)) || '');
           if (!urlStr && input && typeof input.toString === 'function') {
             var s = input.toString();
@@ -2073,11 +2445,23 @@ class ExtensionManager(private val context: Context) {
                     } catch(e){}
                   }, 40);
                 }
-                var bodyStr = '';
-                if (init && init.body !== undefined && init.body !== null) {
-                  bodyStr = typeof init.body === 'string' ? init.body : String(init.body);
+                var reqMethod = (init && init.method) || (isReq && input.method) || 'GET';
+                var reqHdrs = __extractHeaders((init && init.headers) || (isReq && input.headers));
+                var rawBody = init && init.body;
+                if (rawBody !== undefined && rawBody !== null && (rawBody instanceof ArrayBuffer || ArrayBuffer.isView(rawBody)) && B.nativeFetchBinaryAsync) {
+                  var u8 = rawBody instanceof ArrayBuffer ? new Uint8Array(rawBody) : new Uint8Array(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength);
+                  var chs = [];
+                  for (var bi = 0; bi < u8.length; bi += 16384) {
+                    chs.push(String.fromCharCode.apply(null, u8.subarray(bi, Math.min(u8.length, bi + 16384))));
+                  }
+                  B.nativeFetchBinaryAsync(${JSONObject.quote(bgExtId)}, id, urlStr, reqMethod, JSON.stringify(reqHdrs), btoa(chs.join('')));
+                } else {
+                  var bodyStr = '';
+                  if (rawBody !== undefined && rawBody !== null) {
+                    bodyStr = typeof rawBody === 'string' ? rawBody : String(rawBody);
+                  }
+                  B.nativeFetchAsync(${JSONObject.quote(bgExtId)}, id, urlStr, reqMethod, JSON.stringify(reqHdrs), bodyStr);
                 }
-                B.nativeFetchAsync(${JSONObject.quote(bgExtId)}, id, urlStr, (init && init.method) || 'GET', JSON.stringify(__extractHeaders(init && init.headers)), bodyStr);
               });
             }
           }
@@ -2089,6 +2473,19 @@ class ExtensionManager(private val context: Context) {
 
   private fun buildSharedShimFactoryJs(): String {
     return """
+      if (typeof window.__atFrameId === 'undefined') {
+        if (window === window.top) {
+          window.__atFrameId = 0;
+        } else {
+          var __fh = 1;
+          var __fSrc = String(window.location.href || '') + '_' + String(Math.random());
+          for (var __fi = 0; __fi < __fSrc.length; __fi++) {
+            __fh = ((__fh * 31) + __fSrc.charCodeAt(__fi)) & 0x7fffffff;
+          }
+          window.__atFrameId = (__fh % 900000) + 100;
+        }
+      }
+
       if (!window.__atMatchesRule) {
         var __patternToRegex = function(pat) {
           pat = String(pat || '').trim();
@@ -2109,13 +2506,32 @@ class ExtensionManager(private val context: Context) {
           }
           try { return new RegExp('^' + sRx + '://' + hRx + pRx + '${'$'}', 'i'); } catch(e) { return null; }
         };
-        window.__atMatchesRule = function(url, matches, excludes) {
-          if (!/^https?:\/\//i.test(url)) return false;
+        var __globToRegex = function(g) {
+          var esc = function(s) { return s.replace(/[.+^${'$'}{}()|[\]\\]/g, '\\${'$'}&'); };
+          var out = '^';
+          for (var i = 0; i < g.length; i++) {
+            if (g[i] === '*') out += '.*';
+            else if (g[i] === '?') out += '.';
+            else out += esc(g[i]);
+          }
+          try { return new RegExp(out + '${'$'}', 'i'); } catch(_) { return null; }
+        };
+        window.__atGlobToRegex = __globToRegex;
+        window.__atPatternToRegex = __patternToRegex;
+        window.__atMatchesRule = function(url, matches, excludes, matchAboutBlank, incGlobs, excGlobs) {
+          var effUrl = String(url || '');
+          if (!/^https?:\/\//i.test(effUrl)) {
+            if (matchAboutBlank && document.referrer && /^https?:\/\//i.test(document.referrer)) {
+              effUrl = document.referrer;
+            } else {
+              return false;
+            }
+          }
           var ok = false;
           for (var i = 0; i < matches.length; i++) {
             var pat = String(matches[i] || '');
             var rx = __patternToRegex(pat);
-            if (rx && rx.test(url)) { ok = true; break; }
+            if (rx && rx.test(effUrl)) { ok = true; break; }
             var patLower = pat.toLowerCase();
             if (patLower.indexOf('/recaptcha/') >= 0) {
               var variants = [
@@ -2127,7 +2543,7 @@ class ExtensionManager(private val context: Context) {
               ];
               for (var v = 0; v < variants.length; v++) {
                 var vRx = __patternToRegex(variants[v]);
-                if (vRx && vRx.test(url)) { ok = true; break; }
+                if (vRx && vRx.test(effUrl)) { ok = true; break; }
               }
               if (ok) break;
             }
@@ -2135,7 +2551,21 @@ class ExtensionManager(private val context: Context) {
           if (!ok) return false;
           for (var j = 0; j < excludes.length; j++) {
             var ex = __patternToRegex(excludes[j]);
-            if (ex && ex.test(url)) return false;
+            if (ex && ex.test(effUrl)) return false;
+          }
+          if (Array.isArray(incGlobs) && incGlobs.length > 0) {
+            var gOk = false;
+            for (var gi = 0; gi < incGlobs.length; gi++) {
+              var gr = __globToRegex(incGlobs[gi]);
+              if (gr && gr.test(effUrl)) { gOk = true; break; }
+            }
+            if (!gOk) return false;
+          }
+          if (Array.isArray(excGlobs) && excGlobs.length > 0) {
+            for (var ge = 0; ge < excGlobs.length; ge++) {
+              var ger = __globToRegex(excGlobs[ge]);
+              if (ger && ger.test(effUrl)) return false;
+            }
           }
           return true;
         };
@@ -2145,6 +2575,9 @@ class ExtensionManager(private val context: Context) {
         window.__atStorageListenersByExt = {};
         window.__atMsgListenersByExt = {};
         window.__atPortListenersByExt = {};
+        window.__atTabUpdatedListenersByExt = {};
+        window.__atWebNavCommittedByExt = {};
+        window.__atWebNavCompletedByExt = {};
         window.__atPortsById = {};
         window.__atPendingRuntimeReplies = {};
         window.__atSeenRelays = {};
@@ -2159,6 +2592,31 @@ class ExtensionManager(private val context: Context) {
             } catch(e){}
           }
         };
+        window.__atNotifyTabEvent = function(tabId, slotIndex, status, url, isActive) {
+          var tabObj = { id: tabId, index: slotIndex, windowId: 1, active: Boolean(isActive), status: status, url: url };
+          var chInfo = status === 'loading' ? { status: 'loading', url: url } : { status: 'complete' };
+          Object.keys(window.__atTabUpdatedListenersByExt).forEach(function(eid) {
+            var ls = window.__atTabUpdatedListenersByExt[eid] || [];
+            for (var i = 0; i < ls.length; i++) {
+              try { ls[i](tabId, chInfo, tabObj); } catch(_){}
+            }
+          });
+          if (status === 'loading') {
+            Object.keys(window.__atWebNavCommittedByExt).forEach(function(eid) {
+              var ls = window.__atWebNavCommittedByExt[eid] || [];
+              for (var i = 0; i < ls.length; i++) {
+                try { ls[i]({ tabId: tabId, frameId: 0, url: url, timeStamp: Date.now() }); } catch(_){}
+              }
+            });
+          } else if (status === 'complete') {
+            Object.keys(window.__atWebNavCompletedByExt).forEach(function(eid) {
+              var ls = window.__atWebNavCompletedByExt[eid] || [];
+              for (var i = 0; i < ls.length; i++) {
+                try { ls[i]({ tabId: tabId, frameId: 0, url: url, timeStamp: Date.now() }); } catch(_){}
+              }
+            });
+          }
+        };
         window.__atResolveRuntimeReply = function(extId, reqId, replyJson) {
           var map = window.__atPendingRuntimeReplies[extId];
           if (map && map[reqId]) {
@@ -2170,11 +2628,14 @@ class ExtensionManager(private val context: Context) {
             } catch(e) { fn(undefined); }
           }
         };
-        window.__atDispatchToContent = function(extId, reqId, msgJson) {
+        window.__atDispatchToContent = function(extId, reqId, msgJson, targetFrameId) {
           var B = window.__AT_EXT_BRIDGE__;
           if (typeof msgJson === 'undefined' && typeof reqId === 'string' && reqId.indexOf('{') === 0) {
             msgJson = reqId;
             reqId = '';
+          }
+          if (typeof targetFrameId === 'number' && targetFrameId >= 0 && window.__atFrameId !== targetFrameId) {
+            return;
           }
           var msg = {};
           try { msg = JSON.parse(msgJson || '{}'); } catch(e){}
@@ -2209,7 +2670,10 @@ class ExtensionManager(private val context: Context) {
             }
           }
         };
-        window.__atExecRelayScript = function(extId, jsCode) {
+        window.__atExecRelayScript = function(extId, jsCode, targetFrameId) {
+          if (typeof targetFrameId === 'number' && targetFrameId > 0 && window.__atFrameId !== targetFrameId) {
+            return;
+          }
           try {
             (0, eval)(jsCode);
           } catch(e) {
@@ -2228,8 +2692,8 @@ class ExtensionManager(private val context: Context) {
           }
           if (d.__atExtRelay === 'storage') window.__atNotifyStorageChanged(d.extId, d.a);
           else if (d.__atExtRelay === 'resolve') window.__atResolveRuntimeReply(d.extId, d.a, d.b);
-          else if (d.__atExtRelay === 'contentMsg') window.__atDispatchToContent(d.extId, d.a, d.b);
-          else if (d.__atExtRelay === 'execScript') window.__atExecRelayScript(d.extId, d.a);
+          else if (d.__atExtRelay === 'contentMsg') window.__atDispatchToContent(d.extId, d.a, d.b, typeof d.f === 'number' ? d.f : -1);
+          else if (d.__atExtRelay === 'execScript') window.__atExecRelayScript(d.extId, d.a, typeof d.f === 'number' ? d.f : -1);
           for (var i = 0; i < window.frames.length; i++) {
             try { window.frames[i].postMessage(d, '*'); } catch(e){}
           }
@@ -2241,8 +2705,14 @@ class ExtensionManager(private val context: Context) {
           var getB = function() { return window.__AT_EXT_BRIDGE__; };
           var msgListeners = window.__atMsgListenersByExt[extId] || (window.__atMsgListenersByExt[extId] = []);
           var portListeners = window.__atPortListenersByExt[extId] || (window.__atPortListenersByExt[extId] = []);
+          var tabUpdListeners = window.__atTabUpdatedListenersByExt[extId] || (window.__atTabUpdatedListenersByExt[extId] = []);
+          var wnCommittedListeners = window.__atWebNavCommittedByExt[extId] || (window.__atWebNavCommittedByExt[extId] = []);
+          var wnCompletedListeners = window.__atWebNavCompletedByExt[extId] || (window.__atWebNavCompletedByExt[extId] = []);
           var installedListeners = [];
           var startupListeners = [];
+          var installedFiredReason = null;
+          var startupFired = false;
+          var offscreenWaiters = [];
           var alarmListeners = [];
           var memSessionStore = {};
           var storageListeners = window.__atStorageListenersByExt[extId] || (window.__atStorageListenersByExt[extId] = []);
@@ -2336,7 +2806,7 @@ class ExtensionManager(private val context: Context) {
               return Promise.resolve(syncRes);
             }
 
-            if (B && B.dispatchRuntimeMessageAsync) {
+            if (B && (B.dispatchRuntimeMessageFromFrame || B.dispatchRuntimeMessageAsync)) {
               var reqId = 'rm_' + extId + '_' + (reqSeq++) + '_' + Date.now();
               return new Promise(function(resolve) {
                 var done = false;
@@ -2362,7 +2832,12 @@ class ExtensionManager(private val context: Context) {
                   }, 40);
                 }
                 setTimeout(function(){ if (!done) finish(undefined); }, 45000);
-                B.dispatchRuntimeMessageAsync(extId, reqId, JSON.stringify(msg === undefined ? {} : msg));
+                var payloadStr = JSON.stringify(msg === undefined ? {} : msg);
+                if (B.dispatchRuntimeMessageFromFrame) {
+                  B.dispatchRuntimeMessageFromFrame(extId, reqId, Number(window.__atFrameId || 0), String(location.href || ''), payloadStr);
+                } else {
+                  B.dispatchRuntimeMessageAsync(extId, reqId, payloadStr);
+                }
               });
             }
 
@@ -2375,6 +2850,14 @@ class ExtensionManager(private val context: Context) {
             return Promise.resolve(res);
           };
 
+          var dispatchMsgToBridge = function(B, id, payload) {
+            if (B && B.dispatchRuntimeMessageFromFrame) {
+              B.dispatchRuntimeMessageFromFrame(extId, id, Number(window.__atFrameId || 0), String(location.href || ''), payload);
+            } else if (B && B.dispatchRuntimeMessageAsync) {
+              B.dispatchRuntimeMessageAsync(extId, id, payload);
+            }
+          };
+
           var makeClientPort = function(opts) {
             var pId = 'port_' + extId + '_' + (portSeq++) + '_' + Date.now();
             var pName = (opts && opts.name) || 'port';
@@ -2384,42 +2867,51 @@ class ExtensionManager(private val context: Context) {
               name: pName,
               __msgListeners: pListeners,
               postMessage: function(m) {
-                var B = getB();
-                if (B && B.dispatchRuntimeMessageAsync) {
-                  B.dispatchRuntimeMessageAsync(extId, 'pm_' + (reqSeq++), JSON.stringify({ __atPortOp: 'post', portId: pId, portName: pName, payload: m }));
-                }
+                dispatchMsgToBridge(getB(), 'pm_' + (reqSeq++), JSON.stringify({ __atPortOp: 'post', portId: pId, portName: pName, payload: m }));
               },
               onMessage: { addListener: function(fn){ if (typeof fn === 'function') pListeners.push(fn); }, removeListener: function(fn){ var i = pListeners.indexOf(fn); if (i >= 0) pListeners.splice(i, 1); }, hasListener: function(fn){ return pListeners.indexOf(fn) >= 0; } },
               onDisconnect: { addListener: function(fn){ if (typeof fn === 'function') discListeners.push(fn); }, removeListener: function(){} },
               disconnect: function(){ delete window.__atPortsById[pId]; }
             };
             window.__atPortsById[pId] = portObj;
-            var B = getB();
-            if (B && B.dispatchRuntimeMessageAsync) {
-              B.dispatchRuntimeMessageAsync(extId, 'pc_' + (reqSeq++), JSON.stringify({ __atPortOp: 'connect', portId: pId, portName: pName }));
-            }
+            dispatchMsgToBridge(getB(), 'pc_' + (reqSeq++), JSON.stringify({ __atPortOp: 'connect', portId: pId, portName: pName }));
             return portObj;
           };
 
           if (isBg) {
             window.__atFireOnInstalled = function(reason) {
+              installedFiredReason = reason || 'install';
               for (var i = 0; i < installedListeners.length; i++) {
-                try { installedListeners[i]({ reason: reason || 'install' }); } catch(e){}
+                try { installedListeners[i]({ reason: installedFiredReason }); } catch(e){}
               }
             };
             window.__atFireOnStartup = function() {
+              startupFired = true;
               for (var i = 0; i < startupListeners.length; i++) {
                 try { startupListeners[i](); } catch(e){}
               }
             };
-            window.__atDispatchBgMessage = function(reqId, fromSlot, msgJson, retryAttempt) {
+            window.__atDispatchBgMessage = function(reqId, fromSlot, msgJson, fromFrameId, fromUrl, topUrl, activeSlotIdx, retryAttempt) {
+              if (typeof fromFrameId === 'undefined') fromFrameId = 0;
+              if (typeof fromUrl === 'undefined') fromUrl = '';
+              if (typeof topUrl === 'undefined') topUrl = 'about:blank';
+              if (typeof activeSlotIdx === 'undefined') activeSlotIdx = 0;
               var B = getB();
               var msg = JSON.parse(msgJson || '{}');
-              var sender = { id: extId, tab: { id: Number(fromSlot) >= 0 ? Number(fromSlot) + 1000 : 1000 } };
+              var slotNum = Number(fromSlot) >= 0 ? Number(fromSlot) : Number(activeSlotIdx || 0);
+              var frameOrigin = '';
+              try { if (fromUrl) frameOrigin = new URL(fromUrl).origin; } catch(_){}
+              var sender = {
+                id: extId,
+                frameId: Number(fromFrameId || 0),
+                url: fromUrl || topUrl || undefined,
+                origin: frameOrigin || undefined,
+                tab: { id: 1000 + slotNum, index: slotNum, windowId: 1, active: slotNum === Number(activeSlotIdx), url: topUrl }
+              };
 
               if (msg && msg.__atPortOp === 'connect') {
                 if (portListeners.length === 0 && (retryAttempt || 0) < 15) {
-                  setTimeout(function(){ window.__atDispatchBgMessage(reqId, fromSlot, msgJson, (retryAttempt || 0) + 1); }, 100);
+                  setTimeout(function(){ window.__atDispatchBgMessage(reqId, fromSlot, msgJson, fromFrameId, fromUrl, topUrl, activeSlotIdx, (retryAttempt || 0) + 1); }, 100);
                   return;
                 }
                 var srvListeners = [];
@@ -2428,10 +2920,13 @@ class ExtensionManager(private val context: Context) {
                   sender: sender,
                   __msgListeners: srvListeners,
                   postMessage: function(m) {
-                    if (B && B.sendTabMessage && Number(fromSlot) >= 0) {
-                      B.sendTabMessage(extId, Number(fromSlot), JSON.stringify({ __atPortOp: 'post', portId: msg.portId, payload: m }));
+                    var payloadStr = JSON.stringify({ __atPortOp: 'post', portId: msg.portId, payload: m });
+                    if (B && B.sendTabMessageToFrameAsync && Number(fromSlot) >= 0) {
+                      B.sendTabMessageToFrameAsync(extId, Number(fromSlot), Number(fromFrameId || 0), '', payloadStr);
+                    } else if (B && B.sendTabMessage && Number(fromSlot) >= 0) {
+                      B.sendTabMessage(extId, Number(fromSlot), payloadStr);
                     } else {
-                      window.__atDispatchToContent(extId, '', JSON.stringify({ __atPortOp: 'post', portId: msg.portId, payload: m }));
+                      window.__atDispatchToContent(extId, '', payloadStr, -1);
                     }
                   },
                   onMessage: { addListener: function(fn){ if (typeof fn === 'function') srvListeners.push(fn); }, removeListener: function(){} },
@@ -2467,7 +2962,7 @@ class ExtensionManager(private val context: Context) {
                 }
               };
               if (msgListeners.length === 0 && (retryAttempt || 0) < 20) {
-                setTimeout(function(){ window.__atDispatchBgMessage(reqId, fromSlot, msgJson, (retryAttempt || 0) + 1); }, 100);
+                setTimeout(function(){ window.__atDispatchBgMessage(reqId, fromSlot, msgJson, fromFrameId, fromUrl, topUrl, activeSlotIdx, (retryAttempt || 0) + 1); }, 100);
                 return;
               }
               var anyAsync = false;
@@ -2504,7 +2999,31 @@ class ExtensionManager(private val context: Context) {
             return { addListener: function(){}, removeListener: function(){}, hasListener: function(){ return false; } };
           };
 
+          var getTabsList = function() {
+            var B = getB();
+            try {
+              if (B && B.queryTabsJson) {
+                var parsed = JSON.parse(B.queryTabsJson() || '[]');
+                if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+              }
+            } catch(_){}
+            return [{ id: 1000, windowId: 1, index: 0, active: true, highlighted: true, status: 'complete', url: location.href }];
+          };
+
+          var getActiveTabId = function() {
+            var arr = getTabsList();
+            for (var i = 0; i < arr.length; i++) {
+              if (arr[i].active) return arr[i].id;
+            }
+            return 1000;
+          };
+
           var shim = {
+            extension: {
+              getURL: function(p) { return '$VIRTUAL_ASSET_ORIGIN/' + extId + '/' + String(p || '').replace(/^\/+/, ''); },
+              inIncognitoContext: false,
+              lastError: null
+            },
             runtime: {
               id: extId,
               lastError: null,
@@ -2512,6 +3031,16 @@ class ExtensionManager(private val context: Context) {
                 return '$VIRTUAL_ASSET_ORIGIN/' + extId + '/' + String(p || '').replace(/^\/+/, '');
               },
               getManifest: function() { return manifestObj; },
+              getContexts: function(filter, cb) {
+                if (typeof filter === 'function') { cb = filter; filter = {}; }
+                var B = getB();
+                var res = [];
+                try {
+                  if (B && B.getContextsJson) res = JSON.parse(B.getContextsJson(extId, JSON.stringify(filter || {})) || '[]');
+                } catch(_){}
+                if (typeof cb === 'function') setTimeout(function(){ cb(res); }, 0);
+                return Promise.resolve(res);
+              },
               sendMessage: sendMsg,
               connect: makeClientPort,
               onConnect: { addListener: function(fn){ if (typeof fn === 'function') portListeners.push(fn); }, removeListener: function(){} },
@@ -2523,12 +3052,25 @@ class ExtensionManager(private val context: Context) {
               },
               onMessageExternal: noopEv(),
               onInstalled: {
-                addListener: function(fn) { if (typeof fn === 'function' && installedListeners.indexOf(fn) === -1) installedListeners.push(fn); },
+                addListener: function(fn) {
+                  if (typeof fn === 'function' && installedListeners.indexOf(fn) === -1) {
+                    installedListeners.push(fn);
+                    if (installedFiredReason) {
+                      var reasonNow = installedFiredReason;
+                      setTimeout(function(){ try { fn({ reason: reasonNow }); } catch(_){} }, 0);
+                    }
+                  }
+                },
                 removeListener: function(fn) { var i = installedListeners.indexOf(fn); if (i >= 0) installedListeners.splice(i, 1); },
                 hasListener: function(fn) { return installedListeners.indexOf(fn) >= 0; }
               },
               onStartup: {
-                addListener: function(fn) { if (typeof fn === 'function' && startupListeners.indexOf(fn) === -1) startupListeners.push(fn); },
+                addListener: function(fn) {
+                  if (typeof fn === 'function' && startupListeners.indexOf(fn) === -1) {
+                    startupListeners.push(fn);
+                    if (startupFired) setTimeout(function(){ try { fn(); } catch(_){} }, 0);
+                  }
+                },
                 removeListener: function(fn) { var i = startupListeners.indexOf(fn); if (i >= 0) startupListeners.splice(i, 1); },
                 hasListener: function(fn) { return startupListeners.indexOf(fn) >= 0; }
               },
@@ -2562,7 +3104,7 @@ class ExtensionManager(private val context: Context) {
                 var B = getB();
                 if (B && B.createOffscreen && opts && opts.url) B.createOffscreen(extId, String(opts.url));
                 return new Promise(function(resolve){
-                  setTimeout(function(){ if (typeof cb === 'function') cb(); resolve(); }, 250);
+                  setTimeout(function(){ if (typeof cb === 'function') cb(); resolve(); }, 450);
                 });
               },
               closeDocument: function(cb) {
@@ -2576,12 +3118,15 @@ class ExtensionManager(private val context: Context) {
               executeScript: function(opts, cb) {
                 var B = getB();
                 var reqId = 'sc_' + (reqSeq++);
-                var tId = (opts && opts.target && opts.target.tabId) || 1000;
+                var tId = (opts && opts.target && opts.target.tabId) || getActiveTabId();
                 var allF = Boolean(opts && opts.target && opts.target.allFrames);
+                var frameIdsJ = JSON.stringify((opts && opts.target && opts.target.frameIds) || []);
                 var fStr = (opts && typeof opts.func === 'function') ? opts.func.toString() : '';
                 var argsJ = JSON.stringify((opts && opts.args) || []);
                 var filesJ = JSON.stringify((opts && opts.files) || []);
-                if (B && B.executeScripting) {
+                if (B && B.executeScriptingTargeted) {
+                  B.executeScriptingTargeted(extId, reqId, Number(tId), allF, frameIdsJ, fStr, argsJ, filesJ);
+                } else if (B && B.executeScripting) {
                   B.executeScripting(extId, reqId, Number(tId), allF, fStr, argsJ, filesJ);
                 }
                 var out = [{ frameId: 0, result: null }];
@@ -2590,10 +3135,35 @@ class ExtensionManager(private val context: Context) {
               },
               insertCSS: function(o, cb){ if (cb) cb(); return Promise.resolve(); },
               removeCSS: function(o, cb){ if (cb) cb(); return Promise.resolve(); },
-              registerContentScripts: function(o, cb){ if (cb) cb(); return Promise.resolve(); },
-              updateContentScripts: function(o, cb){ if (cb) cb(); return Promise.resolve(); },
-              getRegisteredContentScripts: function(o, cb){ if (typeof o === 'function') cb = o; if (cb) cb([]); return Promise.resolve([]); },
-              unregisterContentScripts: function(o, cb){ if (cb) cb(); return Promise.resolve(); }
+              registerContentScripts: function(scripts, cb){
+                var B = getB();
+                if (B && B.scriptingManageContentScripts) B.scriptingManageContentScripts(extId, 'register', JSON.stringify(scripts || []));
+                if (cb) cb();
+                return Promise.resolve();
+              },
+              updateContentScripts: function(scripts, cb){
+                var B = getB();
+                if (B && B.scriptingManageContentScripts) B.scriptingManageContentScripts(extId, 'update', JSON.stringify(scripts || []));
+                if (cb) cb();
+                return Promise.resolve();
+              },
+              getRegisteredContentScripts: function(filter, cb){
+                if (typeof filter === 'function') { cb = filter; filter = {}; }
+                var B = getB();
+                var arr = [];
+                try {
+                  if (B && B.scriptingManageContentScripts) arr = JSON.parse(B.scriptingManageContentScripts(extId, 'get', JSON.stringify(filter || {})) || '[]');
+                } catch(_){}
+                if (cb) cb(arr);
+                return Promise.resolve(arr);
+              },
+              unregisterContentScripts: function(filter, cb){
+                if (typeof filter === 'function') { cb = filter; filter = {}; }
+                var B = getB();
+                if (B && B.scriptingManageContentScripts) B.scriptingManageContentScripts(extId, 'unregister', JSON.stringify(filter || {}));
+                if (cb) cb();
+                return Promise.resolve();
+              }
             },
             alarms: {
               create: function(name, info){
@@ -2650,34 +3220,79 @@ class ExtensionManager(private val context: Context) {
             },
             tabs: {
               query: function(q, cb){
-                var B = getB();
-                var arr = [{ id: 1000, active: true, url: location.href }];
-                try {
-                  if (B && B.queryTabsJson) {
-                    var parsed = JSON.parse(B.queryTabsJson() || '[]');
-                    if (Array.isArray(parsed) && parsed.length > 0) arr = parsed;
-                  }
-                } catch(e){}
+                if (typeof q === 'function') { cb = q; q = {}; }
+                var arr = getTabsList();
                 if (q && typeof q === 'object' && !Array.isArray(q)) {
-                  if (q.active === true) {
-                    var act = arr.filter(function(t){ return t.active; });
-                    if (act.length > 0) arr = act;
-                  }
+                  arr = arr.filter(function(t) {
+                    if (typeof q.active === 'boolean' && Boolean(t.active) !== q.active) return false;
+                    if (typeof q.index === 'number' && t.index !== q.index) return false;
+                    if (typeof q.status === 'string' && t.status !== q.status) return false;
+                    if (q.url) {
+                      var pats = Array.isArray(q.url) ? q.url : [q.url];
+                      if (!window.__atMatchesRule(t.url, pats, [], false, [], [])) return false;
+                    }
+                    return true;
+                  });
                 }
                 if (typeof cb === 'function') cb(arr);
                 return Promise.resolve(arr);
               },
               get: function(tabId, cb){
-                var t = { id: Number(tabId) || 1000, active: true, url: location.href };
+                var arr = getTabsList();
+                var found = null;
+                for (var i = 0; i < arr.length; i++) {
+                  if (arr[i].id === Number(tabId)) { found = arr[i]; break; }
+                }
+                var t = found || { id: Number(tabId) || 1000, active: true, url: location.href };
                 if (typeof cb === 'function') cb(t);
                 return Promise.resolve(t);
+              },
+              captureVisibleTab: function(winId, opts, cb) {
+                if (typeof winId === 'function') { cb = winId; opts = {}; winId = 1; }
+                else if (typeof opts === 'function') { cb = opts; opts = typeof winId === 'object' ? winId : {}; }
+                var B = getB();
+                var reqId = 'cap_' + extId + '_' + (reqSeq++) + '_' + Date.now();
+                var tId = getActiveTabId();
+                var fmt = (opts && opts.format) || 'png';
+                var qual = (opts && typeof opts.quality === 'number') ? opts.quality : 92;
+                if (B && B.captureVisibleTab) {
+                  return new Promise(function(resolve) {
+                    var done = false;
+                    var poll = null;
+                    var finish = function(val) {
+                      if (done) return;
+                      done = true;
+                      if (poll !== null) { clearInterval(poll); poll = null; }
+                      delete pendingReplies[reqId];
+                      resolve(val || '');
+                      if (cb) try { cb(val || ''); } catch(_){}
+                    };
+                    pendingReplies[reqId] = finish;
+                    if (B.takeRuntimeReply) {
+                      poll = setInterval(function(){
+                        if (done) return;
+                        try {
+                          var rep = B.takeRuntimeReply(reqId);
+                          if (rep !== null && rep !== undefined) {
+                            window.__atResolveRuntimeReply(extId, reqId, String(rep));
+                          }
+                        } catch(_){}
+                      }, 40);
+                    }
+                    setTimeout(function(){ if (!done) finish(''); }, 5000);
+                    B.captureVisibleTab(extId, reqId, tId, fmt, qual);
+                  });
+                }
+                if (cb) cb('');
+                return Promise.resolve('');
               },
               sendMessage: function(tabId, msg, optsOrCb, maybeCb){
                 var B = getB();
                 var sIdx = Number(tabId) >= 1000 ? (Number(tabId) - 1000) % 4 : 0;
                 var cb = typeof optsOrCb === 'function' ? optsOrCb : (typeof maybeCb === 'function' ? maybeCb : null);
+                var frameId = (optsOrCb && typeof optsOrCb === 'object' && typeof optsOrCb.frameId === 'number') ? optsOrCb.frameId : -1;
                 var reqId = 'tm_' + extId + '_' + (reqSeq++) + '_' + Date.now();
-                if (B && B.sendTabMessageAsync) {
+                if (B && (B.sendTabMessageToFrameAsync || B.sendTabMessageAsync)) {
                   return new Promise(function(resolve) {
                     var done = false;
                     var poll = null;
@@ -2702,7 +3317,12 @@ class ExtensionManager(private val context: Context) {
                       }, 40);
                     }
                     setTimeout(function(){ if (!done) finish(undefined); }, 6000);
-                    B.sendTabMessageAsync(extId, sIdx, reqId, JSON.stringify(msg === undefined ? {} : msg));
+                    var mStr = JSON.stringify(msg === undefined ? {} : msg);
+                    if (B.sendTabMessageToFrameAsync) {
+                      B.sendTabMessageToFrameAsync(extId, sIdx, frameId, reqId, mStr);
+                    } else {
+                      B.sendTabMessageAsync(extId, sIdx, reqId, mStr);
+                    }
                   });
                 }
                 if (B && B.sendTabMessage) B.sendTabMessage(extId, sIdx, JSON.stringify(msg || {}));
@@ -2711,10 +3331,13 @@ class ExtensionManager(private val context: Context) {
               },
               executeScript: function(tabId, details, cb){
                 var B = getB();
-                if (typeof tabId === 'object') { cb = details; details = tabId; tabId = 1000; }
+                if (typeof tabId === 'object') { cb = details; details = tabId; tabId = getActiveTabId(); }
                 var filesJ = details && details.file ? JSON.stringify([details.file]) : '[]';
                 var funcStr = details && details.code ? ('function(){ ' + details.code + ' }') : '';
-                if (B && B.executeScripting) {
+                if (B && B.executeScriptingTargeted) {
+                  var fIds = (details && typeof details.frameId === 'number') ? JSON.stringify([details.frameId]) : '[]';
+                  B.executeScriptingTargeted(extId, 'ts_' + (reqSeq++), Number(tabId) || 1000, Boolean(details && details.allFrames), fIds, funcStr, '[]', filesJ);
+                } else if (B && B.executeScripting) {
                   B.executeScripting(extId, 'ts_' + (reqSeq++), Number(tabId) || 1000, Boolean(details && details.allFrames), funcStr, '[]', filesJ);
                 }
                 var out = [null];
@@ -2726,7 +3349,11 @@ class ExtensionManager(private val context: Context) {
               update: function(id, opts, cb){ if (typeof id === 'object') { cb = opts; opts = id; id = 1000; } var t = { id: id || 1000, url: (opts && opts.url) || location.href, active: true }; if (cb) cb(t); return Promise.resolve(t); },
               remove: function(id, cb){ if (cb) cb(); return Promise.resolve(); },
               reload: function(id, opts, cb){ if (typeof id === 'function') cb = id; else if (typeof opts === 'function') cb = opts; if (cb) cb(); return Promise.resolve(); },
-              onUpdated: noopEv(),
+              onUpdated: {
+                addListener: function(fn){ if (typeof fn === 'function' && tabUpdListeners.indexOf(fn) === -1) tabUpdListeners.push(fn); },
+                removeListener: function(fn){ var i = tabUpdListeners.indexOf(fn); if (i >= 0) tabUpdListeners.splice(i, 1); },
+                hasListener: function(fn){ return tabUpdListeners.indexOf(fn) >= 0; }
+              },
               onRemoved: noopEv(),
               onCreated: noopEv(),
               onActivated: noopEv(),
@@ -2770,18 +3397,48 @@ class ExtensionManager(private val context: Context) {
             },
             webNavigation: {
               onBeforeNavigate: noopEv(),
-              onCommitted: noopEv(),
-              onCompleted: noopEv(),
+              onCommitted: {
+                addListener: function(fn){ if (typeof fn === 'function' && wnCommittedListeners.indexOf(fn) === -1) wnCommittedListeners.push(fn); },
+                removeListener: function(fn){ var i = wnCommittedListeners.indexOf(fn); if (i >= 0) wnCommittedListeners.splice(i, 1); },
+                hasListener: function(fn){ return wnCommittedListeners.indexOf(fn) >= 0; }
+              },
+              onCompleted: {
+                addListener: function(fn){ if (typeof fn === 'function' && wnCompletedListeners.indexOf(fn) === -1) wnCompletedListeners.push(fn); },
+                removeListener: function(fn){ var i = wnCompletedListeners.indexOf(fn); if (i >= 0) wnCompletedListeners.splice(i, 1); },
+                hasListener: function(fn){ return wnCompletedListeners.indexOf(fn) >= 0; }
+              },
               onDOMContentLoaded: noopEv(),
-              getAllFrames: function(d, cb){ if (cb) cb([]); return Promise.resolve([]); }
+              getAllFrames: function(d, cb){ if (cb) cb([{ frameId: 0, url: location.href }]); return Promise.resolve([{ frameId: 0, url: location.href }]); }
             },
             declarativeNetRequest: {
               RuleActionType: { BLOCK: 'block', REDIRECT: 'redirect', ALLOW: 'allow', UPGRADE_SCHEME: 'upgradeScheme', MODIFY_HEADERS: 'modifyHeaders', ALLOW_ALL_REQUESTS: 'allowAllRequests' },
               ResourceType: { MAIN_FRAME: 'main_frame', SUB_FRAME: 'sub_frame', STYLESHEET: 'stylesheet', SCRIPT: 'script', IMAGE: 'image', FONT: 'font', OBJECT: 'object', XMLHTTPREQUEST: 'xmlhttprequest', PING: 'ping', MEDIA: 'media', WEBSOCKET: 'websocket', OTHER: 'other' },
-              updateDynamicRules: function(o, cb){ if (cb) cb(); return Promise.resolve(); },
-              getDynamicRules: function(cb){ if (cb) cb([]); return Promise.resolve([]); },
-              updateSessionRules: function(o, cb){ if (cb) cb(); return Promise.resolve(); },
-              getSessionRules: function(cb){ if (cb) cb([]); return Promise.resolve([]); },
+              updateDynamicRules: function(o, cb){
+                var B = getB();
+                if (B && B.dnrManageRules) B.dnrManageRules(extId, 'dynamic', 'update', JSON.stringify(o || {}));
+                if (cb) cb();
+                return Promise.resolve();
+              },
+              getDynamicRules: function(cb){
+                var B = getB();
+                var res = [];
+                try { if (B && B.dnrManageRules) res = JSON.parse(B.dnrManageRules(extId, 'dynamic', 'get', '{}') || '[]'); } catch(_){}
+                if (cb) cb(res);
+                return Promise.resolve(res);
+              },
+              updateSessionRules: function(o, cb){
+                var B = getB();
+                if (B && B.dnrManageRules) B.dnrManageRules(extId, 'session', 'update', JSON.stringify(o || {}));
+                if (cb) cb();
+                return Promise.resolve();
+              },
+              getSessionRules: function(cb){
+                var B = getB();
+                var res = [];
+                try { if (B && B.dnrManageRules) res = JSON.parse(B.dnrManageRules(extId, 'session', 'get', '{}') || '[]'); } catch(_){}
+                if (cb) cb(res);
+                return Promise.resolve(res);
+              },
               updateEnabledRulesets: function(o, cb){ if (cb) cb(); return Promise.resolve(); },
               getEnabledRulesets: function(cb){ if (cb) cb([]); return Promise.resolve([]); },
               isRegexSupported: function(o, cb){ var r = { isSupported: true }; if (cb) cb(r); return Promise.resolve(r); }

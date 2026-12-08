@@ -143,6 +143,7 @@ class TabRuntimeBridge(
   private val profiles = arrayOfNulls<Profile>(TAB_COUNT)
 
   private val activeTabIds = IntArray(TAB_COUNT) { idx -> 1000 + idx * 100 }
+  private val activeSlotIndex = AtomicInteger(0)
   private val tabUrls = AtomicReferenceArray(Array(TAB_COUNT) { "about:blank" })
   private val tabStatuses = AtomicReferenceArray(Array(TAB_COUNT) { "complete" })
   private val slotUserAgents = Array(TAB_COUNT) { "" }
@@ -167,18 +168,51 @@ class TabRuntimeBridge(
     extensionManager.onTabUrlsProvider = {
       (0 until TAB_COUNT).map { tabUrls.get(it) }
     }
+    extensionManager.onActiveTabIndexProvider = {
+      activeSlotIndex.get()
+    }
+    extensionManager.onCaptureTabProvider = { slotIdx, format, quality, cb ->
+      val safeSlot = slotIdx.coerceIn(0, TAB_COUNT - 1)
+      val wv = pageWebViews.getOrNull(safeSlot)
+      if (wv == null) {
+        cb(null)
+      } else {
+        wv.post {
+          if (wv.width <= 0 || wv.height <= 0) {
+            cb(null)
+            return@post
+          }
+          try {
+            val bmp = Bitmap.createBitmap(wv.width, wv.height, Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bmp)
+            wv.draw(canvas)
+            val baos = java.io.ByteArrayOutputStream()
+            val isPng = format.equals("png", ignoreCase = true)
+            val compressFormat = if (isPng) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+            val mime = if (isPng) "image/png" else "image/jpeg"
+            bmp.compress(compressFormat, quality.coerceIn(10, 100), baos)
+            bmp.recycle()
+            val b64 = android.util.Base64.encodeToString(baos.toByteArray(), android.util.Base64.NO_WRAP)
+            cb("data:$mime;base64,$b64")
+          } catch (_: Throwable) {
+            cb(null)
+          }
+        }
+      }
+    }
     extensionManager.onResolveTabRuntimeMessage = { slotIdx, extId, reqId, replyJson ->
       broadcastRelayToSlot(slotIdx, "resolve", extId, reqId, replyJson)
     }
-    extensionManager.onDispatchToTab = { slotIdx, extId, reqId, msgJson ->
-      broadcastRelayToSlot(slotIdx, "contentMsg", extId, reqId, msgJson)
+    extensionManager.onDispatchToTab = { slotIdx, extId, reqId, targetFrameId, msgJson ->
+      broadcastRelayToSlot(slotIdx, "contentMsg", extId, reqId, msgJson, targetFrameId)
     }
-    extensionManager.onExecuteScriptInTab = { slotIdx, extId, allFrames, jsCode ->
-      pageWebViews.getOrNull(slotIdx)?.let { wv ->
+    extensionManager.onExecuteScriptInTab = { slotIdx, extId, allFrames, targetFrameId, jsCode ->
+      val wv = pageWebViews.getOrNull(slotIdx)
+      if (wv != null && targetFrameId <= 0) {
         wv.post { wv.evaluateJavascript(jsCode, null) }
       }
-      if (allFrames) {
-        broadcastRelayToSlot(slotIdx, "execScript", extId, jsCode)
+      if (allFrames || targetFrameId > 0) {
+        broadcastRelayToSlot(slotIdx, "execScript", extId, jsCode, "", targetFrameId)
       }
     }
     extensionManager.onEvaluateInMainFrame = { slotIdx, jsCode ->
@@ -191,6 +225,12 @@ class TabRuntimeBridge(
         refreshExtensionScripts()
         extensionManager.syncBackgroundRunners()
       }
+    }
+  }
+
+  fun setActiveSlot(slotIndex: Int) {
+    if (slotIndex in 0 until TAB_COUNT) {
+      activeSlotIndex.set(slotIndex)
     }
   }
 
@@ -227,39 +267,58 @@ class TabRuntimeBridge(
     }
   }
 
-  private fun buildFrameRelayJs(action: String, extId: String, a: String, b: String = ""): String {
+  private fun buildFrameRelayJs(
+    action: String,
+    extId: String,
+    a: String,
+    b: String = "",
+    targetFrameId: Int = -1,
+  ): String {
     val uid = "r_${relaySeq.incrementAndGet()}"
     return """
-      (function(act, uid, eid, a, b){
+      (function(act, uid, eid, a, b, f){
         if (act === 'storage' && window.__atNotifyStorageChanged) window.__atNotifyStorageChanged(eid, a);
         if (act === 'resolve' && window.__atResolveRuntimeReply) window.__atResolveRuntimeReply(eid, a, b);
-        if (act === 'contentMsg' && window.__atDispatchToContent) window.__atDispatchToContent(eid, a, b);
+        if (act === 'contentMsg' && window.__atDispatchToContent) window.__atDispatchToContent(eid, a, b, f);
         function relay(win){
           try {
             for (var i = 0; i < win.frames.length; i++) {
               try {
-                win.frames[i].postMessage({ __atExtRelay: act, uid: uid, extId: eid, a: a, b: b }, '*');
+                win.frames[i].postMessage({ __atExtRelay: act, uid: uid, extId: eid, a: a, b: b, f: f }, '*');
                 relay(win.frames[i]);
               } catch(e){}
             }
           } catch(e){}
         }
         relay(window);
-      })(${JSONObject.quote(action)}, ${JSONObject.quote(uid)}, ${JSONObject.quote(extId)}, ${JSONObject.quote(a)}, ${JSONObject.quote(b)});
+      })(${JSONObject.quote(action)}, ${JSONObject.quote(uid)}, ${JSONObject.quote(extId)}, ${JSONObject.quote(a)}, ${JSONObject.quote(b)}, $targetFrameId);
     """.trimIndent()
   }
 
-  private fun broadcastRelayToTabs(action: String, extId: String, a: String, b: String = "") {
-    val js = buildFrameRelayJs(action, extId, a, b)
+  private fun broadcastRelayToTabs(
+    action: String,
+    extId: String,
+    a: String,
+    b: String = "",
+    targetFrameId: Int = -1,
+  ) {
+    val js = buildFrameRelayJs(action, extId, a, b, targetFrameId)
     for (slot in 0 until TAB_COUNT) {
       val wv = pageWebViews[slot] ?: continue
       wv.post { wv.evaluateJavascript(js, null) }
     }
   }
 
-  private fun broadcastRelayToSlot(slotIndex: Int, action: String, extId: String, a: String, b: String = "") {
+  private fun broadcastRelayToSlot(
+    slotIndex: Int,
+    action: String,
+    extId: String,
+    a: String,
+    b: String = "",
+    targetFrameId: Int = -1,
+  ) {
     val wv = pageWebViews.getOrNull(slotIndex) ?: return
-    val js = buildFrameRelayJs(action, extId, a, b)
+    val js = buildFrameRelayJs(action, extId, a, b, targetFrameId)
     wv.post { wv.evaluateJavascript(js, null) }
   }
 
@@ -312,6 +371,9 @@ class TabRuntimeBridge(
         settings.apply {
           javaScriptEnabled = true
           domStorageEnabled = true
+          databaseEnabled = true
+          allowFileAccess = true
+          allowContentAccess = true
           useWideViewPort = true
           loadWithOverviewMode = true
           setSupportZoom(false)
@@ -428,6 +490,9 @@ class TabRuntimeBridge(
               val safeUrl = url.orEmpty()
               tabUrls.set(slotIndex, safeUrl)
               tabStatuses.set(slotIndex, "loading")
+              if (safeUrl.startsWith("http") && tabUrls.get(activeSlotIndex.get()) == "about:blank") {
+                activeSlotIndex.set(slotIndex)
+              }
               updateSlotState(slotIndex) {
                 it.copy(currentUrl = safeUrl, isLoading = true)
               }
@@ -567,6 +632,7 @@ class TabRuntimeBridge(
 
   fun startTab(slotIndex: Int, password: String, country: CountryOption) {
     ensureSlotInitialized(slotIndex)
+    setActiveSlot(slotIndex)
     vaultRepo.setPassword(password)
     vaultRepo.setCountry(country)
     val payload =
@@ -622,6 +688,7 @@ class TabRuntimeBridge(
   }
 
   fun refreshTab(slotIndex: Int) {
+    setActiveSlot(slotIndex)
     pageWebViews[slotIndex]?.reload()
   }
 
@@ -663,6 +730,7 @@ class TabRuntimeBridge(
   }
 
   private fun dispatchTabUpdated(slotIndex: Int, tabId: Int, status: String, url: String) {
+    extensionManager.notifyTabLifecycle(slotIndex, status, url)
     val worker = workerWebViews[slotIndex] ?: return
     val changeInfo = JSONObject().apply {
       put("status", status)

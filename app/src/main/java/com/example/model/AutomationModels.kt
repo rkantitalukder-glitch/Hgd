@@ -58,6 +58,10 @@ data class ContentScriptRule(
   val cssFiles: List<String>,
   val runAt: String,
   val allFrames: Boolean,
+  val matchAboutBlank: Boolean = false,
+  val includeGlobs: List<String> = emptyList(),
+  val excludeGlobs: List<String> = emptyList(),
+  val dynamicId: String? = null,
 )
 
 data class DnrQueryRedirectRule(

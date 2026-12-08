@@ -9,9 +9,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
 object NativeHttpClient {
   val client: OkHttpClient by lazy {
     OkHttpClient.Builder()
-      .connectTimeout(10, TimeUnit.SECONDS)
-      .readTimeout(12, TimeUnit.SECONDS)
-      .writeTimeout(10, TimeUnit.SECONDS)
+      .connectTimeout(15, TimeUnit.SECONDS)
+      .readTimeout(25, TimeUnit.SECONDS)
+      .writeTimeout(15, TimeUnit.SECONDS)
       .followRedirects(true)
       .followSslRedirects(true)
       .build()
@@ -30,6 +30,7 @@ object NativeHttpClient {
     method: String,
     headers: Map<String, String>,
     body: String,
+    bodyIsBase64: Boolean = false,
   ): FetchResponse {
     val builder = Request.Builder().url(url)
     for ((k, v) in headers) {
@@ -43,9 +44,16 @@ object NativeHttpClient {
       builder.method(upper, null)
     } else {
       val contentType =
-        (headers["Content-Type"] ?: headers["content-type"] ?: "application/json")
+        (headers["Content-Type"] ?: headers["content-type"] ?: if (bodyIsBase64) "application/octet-stream" else "application/json")
           .toMediaTypeOrNull()
-      builder.method(upper, body.toRequestBody(contentType))
+      val reqBody =
+        if (bodyIsBase64) {
+          val decoded = android.util.Base64.decode(body, android.util.Base64.DEFAULT)
+          decoded.toRequestBody(contentType)
+        } else {
+          body.toRequestBody(contentType)
+        }
+      builder.method(upper, reqBody)
     }
 
     client.newCall(builder.build()).execute().use { resp ->

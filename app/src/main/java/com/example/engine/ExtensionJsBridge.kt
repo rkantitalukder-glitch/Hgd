@@ -34,7 +34,18 @@ class ExtensionJsBridge(
 
   @JavascriptInterface
   fun dispatchRuntimeMessageAsync(extId: String, reqId: String, messageJson: String) {
-    extensionManager.dispatchRuntimeMessageToBackground(extId, tabIndex, reqId, messageJson)
+    extensionManager.dispatchRuntimeMessageToBackground(extId, tabIndex, reqId, messageJson, 0, "")
+  }
+
+  @JavascriptInterface
+  fun dispatchRuntimeMessageFromFrame(
+    extId: String,
+    reqId: String,
+    frameId: Int,
+    frameUrl: String,
+    messageJson: String,
+  ) {
+    extensionManager.dispatchRuntimeMessageToBackground(extId, tabIndex, reqId, messageJson, frameId, frameUrl)
   }
 
   @JavascriptInterface
@@ -49,17 +60,38 @@ class ExtensionJsBridge(
 
   @JavascriptInterface
   fun sendTabMessage(extId: String, targetTabIndex: Int, messageJson: String) {
-    extensionManager.dispatchMessageToTab(extId, targetTabIndex, "", messageJson)
+    extensionManager.dispatchMessageToTab(extId, targetTabIndex, "", messageJson, -1)
   }
 
   @JavascriptInterface
   fun sendTabMessageAsync(extId: String, targetTabIndex: Int, reqId: String, messageJson: String) {
-    extensionManager.dispatchMessageToTab(extId, targetTabIndex, reqId, messageJson)
+    extensionManager.dispatchMessageToTab(extId, targetTabIndex, reqId, messageJson, -1)
+  }
+
+  @JavascriptInterface
+  fun sendTabMessageToFrameAsync(
+    extId: String,
+    targetTabIndex: Int,
+    targetFrameId: Int,
+    reqId: String,
+    messageJson: String,
+  ) {
+    extensionManager.dispatchMessageToTab(extId, targetTabIndex, reqId, messageJson, targetFrameId)
   }
 
   @JavascriptInterface
   fun queryTabsJson(): String {
     return extensionManager.queryTabsJson()
+  }
+
+  @JavascriptInterface
+  fun captureVisibleTab(extId: String, reqId: String, tabId: Int, format: String, quality: Int) {
+    extensionManager.captureVisibleTabAsync(extId, reqId, tabId, format, quality)
+  }
+
+  @JavascriptInterface
+  fun getContextsJson(extId: String, filterJson: String): String {
+    return extensionManager.getContextsJson(extId, filterJson)
   }
 
   @JavascriptInterface
@@ -71,7 +103,19 @@ class ExtensionJsBridge(
     headersJson: String,
     body: String,
   ) {
-    extensionManager.executeNativeFetchAsync(extId, reqId, url, method, headersJson, body)
+    extensionManager.executeNativeFetchAsync(extId, reqId, url, method, headersJson, body, bodyIsBase64 = false)
+  }
+
+  @JavascriptInterface
+  fun nativeFetchBinaryAsync(
+    extId: String,
+    reqId: String,
+    url: String,
+    method: String,
+    headersJson: String,
+    bodyBase64: String,
+  ) {
+    extensionManager.executeNativeFetchAsync(extId, reqId, url, method, headersJson, bodyBase64, bodyIsBase64 = true)
   }
 
   @JavascriptInterface
@@ -100,6 +144,11 @@ class ExtensionJsBridge(
   }
 
   @JavascriptInterface
+  fun requestMainFrameEvalFiles(extId: String, filesJson: String) {
+    extensionManager.evalRuleInMainFrame(tabIndex, extId, filesJson)
+  }
+
+  @JavascriptInterface
   fun executeScripting(
     extId: String,
     reqId: String,
@@ -114,10 +163,44 @@ class ExtensionJsBridge(
       reqId = reqId,
       targetTabId = targetTabId,
       allFrames = allFrames,
+      frameIdsJson = "[]",
       funcStr = funcStr,
       argsJson = argsJson,
       filesJson = filesJson,
     )
+  }
+
+  @JavascriptInterface
+  fun executeScriptingTargeted(
+    extId: String,
+    reqId: String,
+    targetTabId: Int,
+    allFrames: Boolean,
+    frameIdsJson: String,
+    funcStr: String,
+    argsJson: String,
+    filesJson: String,
+  ) {
+    extensionManager.executeScriptingInTab(
+      extId = extId,
+      reqId = reqId,
+      targetTabId = targetTabId,
+      allFrames = allFrames,
+      frameIdsJson = frameIdsJson,
+      funcStr = funcStr,
+      argsJson = argsJson,
+      filesJson = filesJson,
+    )
+  }
+
+  @JavascriptInterface
+  fun scriptingManageContentScripts(extId: String, action: String, payloadJson: String): String {
+    return extensionManager.manageDynamicContentScripts(extId, action, payloadJson)
+  }
+
+  @JavascriptInterface
+  fun dnrManageRules(extId: String, scopeType: String, action: String, payloadJson: String): String {
+    return extensionManager.manageDnrRules(extId, scopeType, action, payloadJson)
   }
 
   @JavascriptInterface
