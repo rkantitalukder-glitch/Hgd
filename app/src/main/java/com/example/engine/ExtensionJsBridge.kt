@@ -1,6 +1,5 @@
 package com.example.engine
 
-import android.util.Base64
 import android.webkit.JavascriptInterface
 import org.json.JSONObject
 
@@ -31,6 +30,89 @@ class ExtensionJsBridge(
   @JavascriptInterface
   fun sendRuntimeMessage(extId: String, messageJson: String): String {
     return extensionManager.handleRuntimeMessage(extId, tabIndex, messageJson)
+  }
+
+  @JavascriptInterface
+  fun dispatchRuntimeMessageAsync(extId: String, reqId: String, messageJson: String) {
+    extensionManager.dispatchRuntimeMessageToBackground(extId, tabIndex, reqId, messageJson)
+  }
+
+  @JavascriptInterface
+  fun replyRuntimeMessage(extId: String, targetTabIndex: Int, reqId: String, replyJson: String) {
+    extensionManager.onBackgroundRuntimeReply(extId, targetTabIndex, reqId, replyJson)
+  }
+
+  @JavascriptInterface
+  fun takeRuntimeReply(reqId: String): String? {
+    return extensionManager.takeRuntimeReply(reqId)
+  }
+
+  @JavascriptInterface
+  fun sendTabMessage(extId: String, targetTabIndex: Int, messageJson: String) {
+    extensionManager.dispatchMessageToTab(extId, targetTabIndex, messageJson)
+  }
+
+  @JavascriptInterface
+  fun queryTabsJson(): String {
+    return extensionManager.queryTabsJson()
+  }
+
+  @JavascriptInterface
+  fun nativeFetchAsync(
+    extId: String,
+    reqId: String,
+    url: String,
+    method: String,
+    headersJson: String,
+    body: String,
+  ) {
+    extensionManager.executeNativeFetchAsync(extId, reqId, url, method, headersJson, body)
+  }
+
+  @JavascriptInterface
+  fun takeFetchReply(reqId: String): String? {
+    return extensionManager.takeFetchReply(reqId)
+  }
+
+  @JavascriptInterface
+  fun createOffscreen(extId: String, relUrl: String) {
+    extensionManager.openOffscreenWebView(extId, relUrl)
+  }
+
+  @JavascriptInterface
+  fun closeOffscreen(extId: String) {
+    extensionManager.closeOffscreenWebView(extId)
+  }
+
+  @JavascriptInterface
+  fun hasOffscreen(extId: String): Boolean {
+    return extensionManager.hasOffscreenWebView(extId)
+  }
+
+  @JavascriptInterface
+  fun requestMainFrameEval(extId: String, relPath: String) {
+    extensionManager.evalAssetInMainFrame(tabIndex, extId, relPath)
+  }
+
+  @JavascriptInterface
+  fun executeScripting(
+    extId: String,
+    reqId: String,
+    targetTabId: Int,
+    allFrames: Boolean,
+    funcStr: String,
+    argsJson: String,
+    filesJson: String,
+  ) {
+    extensionManager.executeScriptingInTab(
+      extId = extId,
+      reqId = reqId,
+      targetTabId = targetTabId,
+      allFrames = allFrames,
+      funcStr = funcStr,
+      argsJson = argsJson,
+      filesJson = filesJson,
+    )
   }
 
   @JavascriptInterface

@@ -144,6 +144,7 @@ class TabRuntimeBridge(
   private val activeTabIds = IntArray(TAB_COUNT) { idx -> 1000 + idx * 100 }
   private val tabUrls = AtomicReferenceArray(Array(TAB_COUNT) { "about:blank" })
   private val tabStatuses = AtomicReferenceArray(Array(TAB_COUNT) { "complete" })
+  private val slotUserAgents = Array(TAB_COUNT) { "" }
   private val mediaBlockEnabled = BooleanArray(TAB_COUNT) { false }
 
   private val pendingScriptCallbacks = ConcurrentHashMap<String, (String) -> Unit>()
@@ -152,15 +153,34 @@ class TabRuntimeBridge(
   private val workerReadyFlags = BooleanArray(TAB_COUNT) { false }
 
   init {
+    val bgContainer = extensionManager.getBackgroundContainer()
+    (bgContainer.parent as? android.view.ViewGroup)?.removeView(bgContainer)
+    workerContainer.addView(bgContainer, FrameLayout.LayoutParams(1, 1))
+
     extensionManager.onExtensionLog = { slotIdx, _, msg ->
       appendLog(if (slotIdx in 0 until TAB_COUNT) slotIdx else 0, msg)
     }
     extensionManager.onStorageChanged = { extId, changesJson ->
-      broadcastStorageChangedToTabs(extId, changesJson)
+      broadcastRelayToTabs("storage", extId, changesJson)
+    }
+    extensionManager.onTabUrlsProvider = {
+      (0 until TAB_COUNT).map { tabUrls.get(it) }
+    }
+    extensionManager.onResolveTabRuntimeMessage = { slotIdx, extId, reqId, replyJson ->
+      broadcastRelayToSlot(slotIdx, "resolve", extId, reqId, replyJson)
+    }
+    extensionManager.onDispatchToTab = { slotIdx, extId, msgJson ->
+      broadcastRelayToSlot(slotIdx, "contentMsg", extId, msgJson)
+    }
+    extensionManager.onEvaluateInMainFrame = { slotIdx, jsCode ->
+      pageWebViews.getOrNull(slotIdx)?.let { wv ->
+        wv.post { wv.evaluateJavascript(jsCode, null) }
+      }
     }
     scope.launch {
       extensionManager.revision.drop(1).collect {
         refreshExtensionScripts()
+        extensionManager.syncBackgroundRunners()
       }
     }
   }
@@ -170,6 +190,7 @@ class TabRuntimeBridge(
   fun getWorkerContainer(): FrameLayout = workerContainer
 
   fun initializeAllSlots() {
+    extensionManager.syncBackgroundRunners()
     for (slot in 0 until TAB_COUNT) {
       if (slot == 0) {
         ensureSlotInitialized(0)
@@ -197,13 +218,39 @@ class TabRuntimeBridge(
     }
   }
 
-  private fun broadcastStorageChangedToTabs(extId: String, changesJson: String) {
-    val js =
-      "window.__atNotifyStorageChanged && window.__atNotifyStorageChanged(${JSONObject.quote(extId)}, ${JSONObject.quote(changesJson)});"
+  private fun buildFrameRelayJs(action: String, extId: String, a: String, b: String = ""): String {
+    return """
+      (function(act, eid, a, b){
+        if (act === 'storage' && window.__atNotifyStorageChanged) window.__atNotifyStorageChanged(eid, a);
+        if (act === 'resolve' && window.__atResolveRuntimeReply) window.__atResolveRuntimeReply(eid, a, b);
+        if (act === 'contentMsg' && window.__atDispatchToContent) window.__atDispatchToContent(eid, a);
+        function relay(win){
+          try {
+            for (var i = 0; i < win.frames.length; i++) {
+              try {
+                win.frames[i].postMessage({ __atExtRelay: act, extId: eid, a: a, b: b }, '*');
+                relay(win.frames[i]);
+              } catch(e){}
+            }
+          } catch(e){}
+        }
+        relay(window);
+      })(${JSONObject.quote(action)}, ${JSONObject.quote(extId)}, ${JSONObject.quote(a)}, ${JSONObject.quote(b)});
+    """.trimIndent()
+  }
+
+  private fun broadcastRelayToTabs(action: String, extId: String, a: String, b: String = "") {
+    val js = buildFrameRelayJs(action, extId, a, b)
     for (slot in 0 until TAB_COUNT) {
       val wv = pageWebViews[slot] ?: continue
       wv.post { wv.evaluateJavascript(js, null) }
     }
+  }
+
+  private fun broadcastRelayToSlot(slotIndex: Int, action: String, extId: String, a: String, b: String = "") {
+    val wv = pageWebViews.getOrNull(slotIndex) ?: return
+    val js = buildFrameRelayJs(action, extId, a, b)
+    wv.post { wv.evaluateJavascript(js, null) }
   }
 
   fun ensureSlotInitialized(slot: Int) {
@@ -267,6 +314,7 @@ class TabRuntimeBridge(
           val baseUa = userAgentString ?: ""
           val cleanUa = baseUa.replace("; wv)", ")").replace(" wv", "")
           userAgentString = cleanUa
+          slotUserAgents[slotIndex] = cleanUa
         }
 
         val cm = getSlotCookieManager(slotIndex)
@@ -358,7 +406,12 @@ class TabRuntimeBridge(
                 return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
               }
 
-              return null
+              return extensionManager.maybeInterceptSubframeHtml(
+                request = request,
+                cookieManager = getSlotCookieManager(slotIndex),
+                slotIndex = slotIndex,
+                userAgent = slotUserAgents[slotIndex],
+              )
             }
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {

@@ -169,6 +169,7 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
 
   fun closeExtensionPopup() {
     activePopupRef = null
+    extensionManager.registerActivePopup(null, null)
     _selectedPopupExtension.value = null
   }
 
@@ -231,6 +232,7 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
         }
 
       activePopupRef = WeakReference(ext.id to this)
+      extensionManager.registerActivePopup(ext.id, this)
       loadUrl(popupUrl)
     }
   }
@@ -282,5 +284,6 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
   override fun onCleared() {
     super.onCleared()
     tabBridge.destroyAll()
+    extensionManager.destroyAll()
   }
 }
