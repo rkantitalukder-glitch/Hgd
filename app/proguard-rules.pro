@@ -24,6 +24,13 @@
 
 # Preserve BuildConfig fields and Security models
 -keep class com.example.BuildConfig { *; }
+
+# Keep realistic decoy DEX packages visible while real gate and sharded scripts repackage into o.*
+-keep class com.example.license.** { *; }
+-keep class com.example.auth.** { *; }
+-keep class com.example.activation.** { *; }
+-keep class com.example.scripts.** { *; }
+
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn org.conscrypt.**

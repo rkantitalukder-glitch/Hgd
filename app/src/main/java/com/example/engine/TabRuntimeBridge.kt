@@ -27,6 +27,7 @@ import androidx.webkit.WebViewFeature
 import com.example.model.CountryOption
 import com.example.model.LogLine
 import com.example.model.TabSlotState
+import com.example.security.RuntimeBundleAssembler
 import com.example.storage.VaultRepository
 import java.io.ByteArrayInputStream
 import java.text.SimpleDateFormat
@@ -106,6 +107,7 @@ class TabRuntimeBridge(
   private val context: Context,
   private val vaultRepo: VaultRepository,
   private val extensionManager: ExtensionManager,
+  private val isAccessUnlocked: () -> Boolean = { true },
 ) {
   companion object {
     const val TAB_COUNT = 4
@@ -116,6 +118,19 @@ class TabRuntimeBridge(
       WebViewAssetLoader.Builder()
         .addPathHandler("/", WebViewAssetLoader.AssetsPathHandler(ctx))
         .build()
+
+    fun interceptRuntimeAsset(
+      assetLoader: WebViewAssetLoader,
+      uri: android.net.Uri,
+      isAccessUnlocked: () -> Boolean = { true },
+    ): WebResourceResponse? {
+      if (uri.host == "appassets.androidplatform.net" && uri.path?.startsWith("/ext/") == true) {
+        val relPath = uri.path?.removePrefix("/ext/").orEmpty()
+        RuntimeBundleAssembler.openAssetResponse(relPath, isAccessUnlocked)?.let { return it }
+        return assetLoader.shouldInterceptRequest(uri)
+      }
+      return null
+    }
   }
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -603,9 +618,7 @@ class TabRuntimeBridge(
               if (uri.path?.endsWith("/favicon.ico") == true) {
                 return WebResourceResponse("image/x-icon", null, 204, "No Content", emptyMap(), ByteArrayInputStream(ByteArray(0)))
               }
-              if (uri.host == "appassets.androidplatform.net" && uri.path?.startsWith("/ext/") == true) {
-                return assetLoader.shouldInterceptRequest(uri)
-              }
+              interceptRuntimeAsset(assetLoader, uri, isAccessUnlocked)?.let { return it }
               return null
             }
 

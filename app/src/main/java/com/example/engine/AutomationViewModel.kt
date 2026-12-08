@@ -42,7 +42,6 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
 
   val vaultRepo = VaultRepository(application)
   val extensionManager = ExtensionManager(application)
-  val tabBridge = TabRuntimeBridge(application, vaultRepo, extensionManager)
 
   private val identityProvider = DeviceIdentityProvider(application)
   private var licenseRepo =
@@ -58,6 +57,14 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
 
   private val _isGateRefreshing = MutableStateFlow(false)
   val isGateRefreshing: StateFlow<Boolean> = _isGateRefreshing.asStateFlow()
+
+  val tabBridge =
+    TabRuntimeBridge(
+      context = application,
+      vaultRepo = vaultRepo,
+      extensionManager = extensionManager,
+      isAccessUnlocked = { _gateUiState.value is GateUiState.Unlocked },
+    )
 
   val tabStates: StateFlow<List<TabSlotState>> = tabBridge.tabStates
   val logs: StateFlow<List<LogLine>> = tabBridge.logs
@@ -86,6 +93,10 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
   @Volatile private var lastVerifyCheckAtMs = 0L
 
   init {
+    com.example.license.LicenseManager.warmUpSessionState(application)
+    com.example.auth.DeviceAuthController.initializeSession(application)
+    com.example.activation.ActivationGateGuard.verifyAppSignature(application)
+    com.example.scripts.AutomationScriptVault.preloadManifestMetadata()
     verifyAccessAndUpdate(forceUiChecking = true)
     viewModelScope.launch {
       while (isActive) {

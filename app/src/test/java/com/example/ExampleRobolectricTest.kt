@@ -21,7 +21,7 @@ class ExampleRobolectricTest {
     val context = ApplicationProvider.getApplicationContext<Context>()
     assertEquals("Meta Auto Pro", context.getString(R.string.app_name))
 
-    val requiredAssets =
+    val dexScripts =
       listOf(
         "ext/background.js",
         "ext/helpers.js",
@@ -32,20 +32,35 @@ class ExampleRobolectricTest {
         "ext/manifest.json",
         "ext/chrome_shim.js",
         "ext/worker.html",
-        "ext/assets/selfie.jpg",
       )
     val loader = TabRuntimeBridge.buildAssetLoader(context)
-    for (assetPath in requiredAssets) {
-      context.assets.open(assetPath).use { stream ->
-        assertTrue("Expected non-empty asset $assetPath", stream.available() > 0)
-      }
+    for (assetPath in dexScripts) {
+      // Confirm plain JS/HTML/JSON are NOT exposed inside assets/
+      val openResult = runCatching { context.assets.open(assetPath).close() }
+      assertTrue("Expected plain asset $assetPath to be removed from assets/", openResult.isFailure)
+
       val url = Uri.parse("https://appassets.androidplatform.net/$assetPath")
-      val response = loader.shouldInterceptRequest(url)
-      assertNotNull("Expected WebViewAssetLoader response for $url", response)
+      // Locked state must refuse DEX script delivery (403)
+      val lockedResp = TabRuntimeBridge.interceptRuntimeAsset(loader, url) { false }
+      assertNotNull(lockedResp)
+      assertEquals(403, lockedResp?.statusCode)
+
+      // Unlocked state reassembles sharded DEX payload cleanly
+      val response = TabRuntimeBridge.interceptRuntimeAsset(loader, url) { true }
+      assertNotNull("Expected DEX runtime response for $url", response)
+      assertEquals(200, response?.statusCode)
       assertNotNull("Expected non-null stream for $url", response?.data)
       response?.data?.use { stream ->
-        assertTrue("Expected non-empty WebViewAssetLoader stream for $url", stream.readBytes().isNotEmpty())
+        assertTrue("Expected non-empty DEX runtime stream for $url", stream.readBytes().isNotEmpty())
       }
+    }
+
+    // Binary selfie image remains accessible via WebViewAssetLoader fallback
+    val selfieUrl = Uri.parse("https://appassets.androidplatform.net/ext/assets/selfie.jpg")
+    val selfieResp = TabRuntimeBridge.interceptRuntimeAsset(loader, selfieUrl) { true }
+    assertNotNull("Expected selfie image response", selfieResp)
+    selfieResp?.data?.use { stream ->
+      assertTrue("Expected non-empty selfie.jpg stream", stream.readBytes().isNotEmpty())
     }
   }
 }
