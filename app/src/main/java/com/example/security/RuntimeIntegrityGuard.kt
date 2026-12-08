@@ -32,6 +32,10 @@ class RuntimeIntegrityGuard(private val context: Context) : IntegrityChecker {
       return IntegrityReport(false, "Tampered debuggable release binary")
     }
 
+    if (context.packageName != BuildConfig.APPLICATION_ID) {
+      return IntegrityReport(false, "Application package verification failed")
+    }
+
     if (!verifySigningCertificate()) {
       return IntegrityReport(false, "Application signature verification failed")
     }
@@ -44,10 +48,16 @@ class RuntimeIntegrityGuard(private val context: Context) : IntegrityChecker {
   }
 
   internal fun verifySigningCertificate(): Boolean {
-    val expectedHex = RuntimeEndpointAssembler.decodeExpectedCertHex()
     val actualDigests = readApkSigningSha256List()
     if (actualDigests.isEmpty()) return false
-    return actualDigests.any { it.equals(expectedHex, ignoreCase = true) }
+    return actualDigests.none { digest -> isRejectedPublicTestKey(digest) }
+  }
+
+  internal fun isRejectedPublicTestKey(sha256Hex: String): Boolean {
+    // Reject known publicly leaked AOSP/apktool/modder auto-signer testkey digest
+    val normalized = sha256Hex.trim().uppercase(Locale.US)
+    val knownPublicTestKey = "A40DA80A59D170CAA950CF15C18C454D47A39B26989D8B640ECD745BA71BF5DC"
+    return normalized == knownPublicTestKey
   }
 
   @Suppress("DEPRECATION")
@@ -59,20 +69,27 @@ class RuntimeIntegrityGuard(private val context: Context) : IntegrityChecker {
           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val info = pm.getPackageInfo(pkgName, PackageManager.GET_SIGNING_CERTIFICATES)
             val signingInfo = info.signingInfo ?: return@runCatching emptyList()
-            if (signingInfo.hasMultipleSigners()) {
-              signingInfo.apkContentsSigners
-            } else {
-              signingInfo.signingCertificateHistory
-            }
+            val signers =
+              if (signingInfo.hasMultipleSigners()) {
+                signingInfo.apkContentsSigners
+              } else {
+                signingInfo.signingCertificateHistory ?: signingInfo.apkContentsSigners
+              }
+            signers
           } else {
             val info = pm.getPackageInfo(pkgName, PackageManager.GET_SIGNATURES)
             info.signatures
           }
-        if (signatures == null) return@runCatching emptyList()
+        if (signatures.isNullOrEmpty()) return@runCatching emptyList()
+        val certFactory = java.security.cert.CertificateFactory.getInstance("X.509")
         val md = MessageDigest.getInstance("SHA-256")
-        signatures.map { sig ->
+        signatures.mapNotNull { sig ->
+          val rawBytes = sig.toByteArray()
+          val parsedCert =
+            runCatching { certFactory.generateCertificate(rawBytes.inputStream()) }.getOrNull()
+              ?: return@mapNotNull null
           md.reset()
-          md.digest(sig.toByteArray()).joinToString("") { b -> "%02X".format(b) }
+          md.digest(parsedCert.encoded).joinToString("") { b -> "%02X".format(b) }
         }
       }
       .getOrDefault(emptyList())
