@@ -7,6 +7,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +20,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -353,9 +356,9 @@ private fun ControlPanelCard(
       }
     }
 
-    // Country Selector (US +1, BD +880, CA +1, JP +81)
+    // Country Selector (US +1, BD +880, CA +1, JP +81, and additional countries)
     Row(
-      modifier = Modifier.fillMaxWidth(),
+      modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
       horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
       CountryOption.entries.forEach { option ->
@@ -363,7 +366,7 @@ private fun ControlPanelCard(
         Box(
           modifier =
             Modifier
-              .weight(1f)
+              .widthIn(min = 74.dp)
               .heightIn(min = 40.dp)
               .clip(RoundedCornerShape(8.dp))
               .background(
@@ -379,7 +382,7 @@ private fun ControlPanelCard(
                 shape = RoundedCornerShape(8.dp),
               )
               .clickable { onCountrySelected(option) }
-              .padding(horizontal = 4.dp, vertical = 6.dp)
+              .padding(horizontal = 8.dp, vertical = 6.dp)
               .testTag("country_${option.code.lowercase()}"),
           contentAlignment = Alignment.Center,
         ) {

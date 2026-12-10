@@ -29,8 +29,8 @@ internal object RuntimeBundleAssembler {
       "0401ef050bfd" -> BundleSpec("p3", 3, 3, "application/javascript")
       "38d16224821d" -> BundleSpec("p4", 4, 2, "application/javascript")
       "fedd96f29961" -> BundleSpec("p5", 5, 2, "application/javascript")
-      "dd49a436c505" -> BundleSpec("p6", 6, 4, "application/javascript")
-      "bb06783fccd7" -> BundleSpec("p7", 7, 19, "application/javascript")
+      "dd49a436c505" -> BundleSpec("p6", 6, 5, "application/javascript")
+      "bb06783fccd7" -> BundleSpec("p7", 7, 20, "application/javascript")
       "a96d919ab1b5" -> BundleSpec("p8", 8, 25, "application/javascript")
       else -> null
     }
