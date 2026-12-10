@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.ComponentCallbacks2
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -34,5 +35,15 @@ class MainActivity : ComponentActivity() {
         MetaAutoProApp(viewModel = appViewModel)
       }
     }
+  }
+
+  override fun onTrimMemory(level: Int) {
+    super.onTrimMemory(level)
+    appViewModel.onTrimMemory(level)
+  }
+
+  override fun onLowMemory() {
+    super.onLowMemory()
+    appViewModel.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
   }
 }

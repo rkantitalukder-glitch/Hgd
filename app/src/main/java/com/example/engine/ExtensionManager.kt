@@ -1,9 +1,11 @@
 package com.example.engine
 
 import android.annotation.SuppressLint
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
@@ -41,6 +43,7 @@ import java.util.zip.ZipInputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -188,6 +191,8 @@ class ExtensionManager(private val context: Context) {
   private val pendingDispatches = ConcurrentHashMap<String, PendingDispatch>()
   private val resolvedRuntimeReplies = ConcurrentHashMap<String, String>()
   private val resolvedFetchReplies = ConcurrentHashMap<String, String>()
+  private val bgCrashTimestamps = ConcurrentHashMap<String, Long>()
+  private val bgCrashCounts = ConcurrentHashMap<String, Int>()
   private val tabFrames = ConcurrentHashMap<Int, ConcurrentHashMap<Int, TabFrameInfo>>()
   private val dynamicContentScripts = ConcurrentHashMap<String, MutableList<ContentScriptRule>>()
   private val dynamicDnrRules = ConcurrentHashMap<String, MutableList<Pair<Int, DnrQueryRedirectRule>>>()
@@ -580,6 +585,9 @@ class ExtensionManager(private val context: Context) {
     val shimScript = buildExtensionRuntimeShimJs(ext, isBackground = true)
     return WebView(context).apply {
       setBackgroundColor(0x00000000)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        runCatching { setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, false) }
+      }
       if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
         runCatching {
           val workerProfile = ProfileStore.getInstance().getOrCreateProfile("meta_workers")
@@ -680,14 +688,23 @@ class ExtensionManager(private val context: Context) {
             view: WebView,
             detail: android.webkit.RenderProcessGoneDetail,
           ): Boolean {
-            emitLog(0, "WARN", "[Ext:${ext.name}] Background worker renderer restarted (didCrash=${detail.didCrash()})")
             mainHandler.post {
               if (bgWebViews[ext.id] === view) {
                 bgWebViews.remove(ext.id)
                 bgReadyFlags[ext.id] = false
                 bgContainer.removeView(view)
                 runCatching { view.destroy() }
-                syncBackgroundRunners()
+                val now = System.currentTimeMillis()
+                val prevTs = bgCrashTimestamps[ext.id] ?: 0L
+                val count = if (now - prevTs < 20_000L) (bgCrashCounts[ext.id] ?: 0) + 1 else 1
+                bgCrashTimestamps[ext.id] = now
+                bgCrashCounts[ext.id] = count
+                if (count > 3) {
+                  emitLog(0, "WARN", "[Ext:${ext.name}] Background renderer crashed repeatedly; paused to protect memory.")
+                } else {
+                  emitLog(0, "WARN", "[Ext:${ext.name}] Background worker renderer restarted (didCrash=${detail.didCrash()})")
+                  mainHandler.postDelayed({ syncBackgroundRunners() }, 500L * count)
+                }
               } else if (offscreenWebViews[ext.id] === view) {
                 offscreenWebViews.remove(ext.id)
                 offscreenReadyFlags.remove(ext.id)
@@ -771,8 +788,11 @@ class ExtensionManager(private val context: Context) {
         it.id == extId && it.enabled && (it.backgroundScripts.isNotEmpty() || !it.backgroundPage.isNullOrBlank())
       }
     if (!isBgReady && !isOffReady && (bgWv != null || hasBgSpec)) {
-      pendingBgMessages.getOrPut(extId) { ConcurrentLinkedQueue() }
-        .add(PendingBgMessage(slotIndex, reqId, messageJson, frameId, frameUrl))
+      val q = pendingBgMessages.getOrPut(extId) { ConcurrentLinkedQueue() }
+      while (q.size >= 64) {
+        q.poll()
+      }
+      q.add(PendingBgMessage(slotIndex, reqId, messageJson, frameId, frameUrl))
       if (bgWv == null) {
         mainHandler.post { syncBackgroundRunners() }
       }
@@ -786,8 +806,11 @@ class ExtensionManager(private val context: Context) {
         targets.add(offWv)
       } else {
         queuedOffscreen = true
-        pendingOffscreenMessages.getOrPut(extId) { ConcurrentLinkedQueue() }
-          .add(PendingBgMessage(slotIndex, reqId, messageJson, frameId, frameUrl))
+        val oq = pendingOffscreenMessages.getOrPut(extId) { ConcurrentLinkedQueue() }
+        while (oq.size >= 64) {
+          oq.poll()
+        }
+        oq.add(PendingBgMessage(slotIndex, reqId, messageJson, frameId, frameUrl))
       }
     }
     val totalExpected = targets.size + if (queuedOffscreen) 1 else 0
@@ -798,6 +821,15 @@ class ExtensionManager(private val context: Context) {
     val activeIdx = (onActiveTabIndexProvider?.invoke() ?: 0).coerceIn(0, 3)
     val effectiveSlot = if (slotIndex in 0..3) slotIndex else activeIdx
     val topUrl = (onTabUrlsProvider?.invoke()?.getOrNull(effectiveSlot)) ?: "about:blank"
+    if (pendingDispatches.size > 200) {
+      val it = pendingDispatches.keys.iterator()
+      var evicted = 0
+      while (it.hasNext() && evicted < 50) {
+        it.next()
+        it.remove()
+        evicted++
+      }
+    }
     pendingDispatches[reqId] = PendingDispatch(extId, slotIndex, AtomicInteger(totalExpected))
     val callJs =
       "window.__atDispatchBgMessage && window.__atDispatchBgMessage(${JSONObject.quote(reqId)}, $slotIndex, ${JSONObject.quote(messageJson)}, $frameId, ${JSONObject.quote(frameUrl)}, ${JSONObject.quote(topUrl)}, $activeIdx);"
@@ -986,8 +1018,14 @@ class ExtensionManager(private val context: Context) {
           JSONObject().apply { put("error", t.message ?: "Fetch failed") }.toString()
         }
 
-      if (resolvedFetchReplies.size > 300) {
-        resolvedFetchReplies.clear()
+      if (resolvedFetchReplies.size > 200) {
+        val it = resolvedFetchReplies.keys.iterator()
+        var evicted = 0
+        while (it.hasNext() && evicted < 80) {
+          it.next()
+          it.remove()
+          evicted++
+        }
       }
       resolvedFetchReplies[reqId] = resultJson
       val evalJs =
@@ -1552,10 +1590,35 @@ class ExtensionManager(private val context: Context) {
     bumpRevision()
   }
 
+  fun trimMemory(level: Int) {
+    if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+      storageCaches.clear()
+      trimMapToSize(resolvedRuntimeReplies, 50)
+      trimMapToSize(resolvedFetchReplies, 50)
+      trimMapToSize(pendingDispatches, 100)
+    }
+  }
+
+  private fun <V> trimMapToSize(map: ConcurrentHashMap<String, V>, maxKeep: Int) {
+    var excess = map.size - maxKeep
+    if (excess <= 0) return
+    val it = map.keys.iterator()
+    while (it.hasNext() && excess > 0) {
+      it.next()
+      it.remove()
+      excess--
+    }
+  }
+
   fun destroyAll() {
     for (extId in bgWebViews.keys.toList()) {
       stopBackgroundRunner(extId)
     }
+    pendingDispatches.clear()
+    resolvedRuntimeReplies.clear()
+    resolvedFetchReplies.clear()
+    tabFrames.clear()
+    scope.cancel()
   }
 
   fun listExtensionFiles(ext: InstalledExtension): List<Pair<String, Long>> {

@@ -25,6 +25,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -36,6 +38,7 @@ class VaultRepository(private val context: Context) {
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val lock = Any()
+  private val ioMutex = Mutex()
 
   private val passwordKey = stringPreferencesKey("account_password")
   private val countryKey = stringPreferencesKey("selected_country")
@@ -204,10 +207,10 @@ class VaultRepository(private val context: Context) {
     accountsUpdated?.let { list ->
       _accounts.value = list
       scope.launch {
-        runCatching {
-          vaultJsonFile.writeText(serializeAccounts(list), Charsets.UTF_8)
-          val xlsxBytes = VaultXlsxGenerator.buildAccountsXlsxBytes(list)
-          xlsxFile.writeBytes(xlsxBytes)
+        ioMutex.withLock {
+          runCatching {
+            vaultJsonFile.writeText(serializeAccounts(list), Charsets.UTF_8)
+          }
         }
       }
     }
@@ -230,9 +233,11 @@ class VaultRepository(private val context: Context) {
     if (clearedVault) {
       _accounts.value = emptyList()
       scope.launch {
-        runCatching {
-          if (vaultJsonFile.exists()) vaultJsonFile.delete()
-          if (xlsxFile.exists()) xlsxFile.delete()
+        ioMutex.withLock {
+          runCatching {
+            if (vaultJsonFile.exists()) vaultJsonFile.delete()
+            if (xlsxFile.exists()) xlsxFile.delete()
+          }
         }
       }
     }
@@ -246,9 +251,11 @@ class VaultRepository(private val context: Context) {
     }
     _accounts.value = emptyList()
     scope.launch {
-      runCatching {
-        if (vaultJsonFile.exists()) vaultJsonFile.delete()
-        if (xlsxFile.exists()) xlsxFile.delete()
+      ioMutex.withLock {
+        runCatching {
+          if (vaultJsonFile.exists()) vaultJsonFile.delete()
+          if (xlsxFile.exists()) xlsxFile.delete()
+        }
       }
     }
   }
@@ -261,28 +268,32 @@ class VaultRepository(private val context: Context) {
       } else {
         VaultXlsxGenerator.buildAccountsXlsxBytes(_accounts.value)
       }
-    scope.launch { writeExportBytes(bytes, filename.ifBlank { "meta_vault.xlsx" }) }
+    scope.launch { ioMutex.withLock { writeExportBytes(bytes, filename.ifBlank { "meta_vault.xlsx" }) } }
     return (System.currentTimeMillis() and 0x7FFFFFFFL).toInt().coerceAtLeast(1)
   }
 
   suspend fun exportXlsxNow(): Result<String> =
     withContext(Dispatchers.IO) {
-      runCatching {
-        val list = _accounts.value
-        require(list.isNotEmpty()) { "No saved accounts in vault yet" }
-        val bytes = VaultXlsxGenerator.buildAccountsXlsxBytes(list)
-        writeExportBytes(bytes, "meta_vault.xlsx")
+      ioMutex.withLock {
+        runCatching {
+          val list = _accounts.value
+          require(list.isNotEmpty()) { "No saved accounts in vault yet" }
+          val bytes = VaultXlsxGenerator.buildAccountsXlsxBytes(list)
+          writeExportBytes(bytes, "meta_vault.xlsx")
+        }
       }
     }
 
   suspend fun getShareableXlsxUri(): Result<Uri> =
     withContext(Dispatchers.IO) {
-      runCatching {
-        val list = _accounts.value
-        require(list.isNotEmpty()) { "No saved accounts in vault yet" }
-        val bytes = VaultXlsxGenerator.buildAccountsXlsxBytes(list)
-        xlsxFile.writeBytes(bytes)
-        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", xlsxFile)
+      ioMutex.withLock {
+        runCatching {
+          val list = _accounts.value
+          require(list.isNotEmpty()) { "No saved accounts in vault yet" }
+          val bytes = VaultXlsxGenerator.buildAccountsXlsxBytes(list)
+          xlsxFile.writeBytes(bytes)
+          FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", xlsxFile)
+        }
       }
     }
 
@@ -320,12 +331,20 @@ class VaultRepository(private val context: Context) {
             null
           }
         }
-      val uri =
+      var uri =
         existingUri
           ?: resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
           ?: return xlsxFile.absolutePath
 
-      resolver.openOutputStream(uri, "wt")?.use { out -> out.write(bytes) }
+      val wrote =
+        runCatching {
+          resolver.openOutputStream(uri, "wt")?.use { out -> out.write(bytes) } ?: error("No stream")
+        }.isSuccess
+      if (!wrote) {
+        uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+          ?: return xlsxFile.absolutePath
+        resolver.openOutputStream(uri, "wt")?.use { out -> out.write(bytes) }
+      }
       val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
       resolver.update(uri, done, null, null)
       return "Downloads/MetaAutoPro/$safeName"

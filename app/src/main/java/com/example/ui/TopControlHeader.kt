@@ -49,7 +49,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
@@ -149,12 +148,6 @@ fun TopControlHeader(
           modifier =
             Modifier
               .testTag("ready_status_badge")
-              .shadow(
-                elevation = 10.dp,
-                shape = RoundedCornerShape(999.dp),
-                ambientColor = readyColor,
-                spotColor = readyColor,
-              )
               .clip(RoundedCornerShape(999.dp))
               .background(readyColor.copy(alpha = 0.16f))
               .border(1.dp, readyColor.copy(alpha = 0.85f), RoundedCornerShape(999.dp))
@@ -366,7 +359,7 @@ private fun ControlPanelCard(
         Box(
           modifier =
             Modifier
-              .widthIn(min = 74.dp)
+              .widthIn(min = 84.dp)
               .heightIn(min = 40.dp)
               .clip(RoundedCornerShape(8.dp))
               .background(
@@ -382,7 +375,7 @@ private fun ControlPanelCard(
                 shape = RoundedCornerShape(8.dp),
               )
               .clickable { onCountrySelected(option) }
-              .padding(horizontal = 8.dp, vertical = 6.dp)
+              .padding(horizontal = 10.dp, vertical = 6.dp)
               .testTag("country_${option.code.lowercase()}"),
           contentAlignment = Alignment.Center,
         ) {
@@ -407,12 +400,7 @@ private fun ControlPanelCard(
         Modifier
           .fillMaxWidth()
           .height(48.dp)
-          .shadow(
-            elevation = 10.dp,
-            shape = RoundedCornerShape(12.dp),
-            ambientColor = if (anyRunning) NeonRed else NeonPurple,
-            spotColor = if (anyRunning) SolarOrange else SolarOrange,
-          )
+          .clip(RoundedCornerShape(12.dp))
           .background(
             brush =
               if (anyRunning) {

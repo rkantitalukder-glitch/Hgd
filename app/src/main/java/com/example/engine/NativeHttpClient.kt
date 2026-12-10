@@ -61,7 +61,24 @@ object NativeHttpClient {
       for (name in resp.headers.names()) {
         respHeaders[name.lowercase()] = resp.header(name).orEmpty()
       }
-      val rawBytes = resp.body?.bytes() ?: ByteArray(0)
+      val maxBytes = 16 * 1024 * 1024
+      val rawBytes =
+        resp.body?.byteStream()?.use { input ->
+          val out = java.io.ByteArrayOutputStream()
+          val buf = ByteArray(16 * 1024)
+          var total = 0
+          while (true) {
+            val read = input.read(buf)
+            if (read <= 0) break
+            val allowed = minOf(read, maxBytes - total)
+            if (allowed > 0) {
+              out.write(buf, 0, allowed)
+              total += allowed
+            }
+            if (total >= maxBytes) break
+          }
+          out.toByteArray()
+        } ?: ByteArray(0)
       val ct = resp.header("Content-Type").orEmpty().lowercase()
       val isBinary =
         ct.contains("image/") ||

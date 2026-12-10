@@ -69,7 +69,6 @@ fun WebGridScreen(
     modifier =
       modifier
         .fillMaxSize()
-        .alpha(if (isGridVisible) 1f else 0f)
         .padding(horizontal = 6.dp, vertical = 4.dp)
   ) {
     // 1x1 hidden worker container keeps JS timers running unthrottled

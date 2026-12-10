@@ -1,6 +1,7 @@
 package com.example.engine
 
 import android.annotation.SuppressLint
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Build
@@ -34,6 +35,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReferenceArray
@@ -43,11 +45,13 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -57,7 +61,7 @@ import org.json.JSONObject
 
 class ScaledWebContainer(context: Context) : FrameLayout(context) {
   private val minLogicalWidthPx =
-    (390f * context.resources.displayMetrics.density).roundToInt().coerceAtLeast(360)
+    (360f * context.resources.displayMetrics.density).roundToInt().coerceAtLeast(320)
 
   init {
     clipChildren = true
@@ -168,6 +172,11 @@ class TabRuntimeBridge(
   private val pendingActionCallbacks = ConcurrentHashMap<String, (String) -> Unit>()
   private val pendingWorkerActions = Array(TAB_COUNT) { mutableListOf<JSONObject>() }
   private val workerReadyFlags = BooleanArray(TAB_COUNT) { false }
+  private val lastReportedProgress = IntArray(TAB_COUNT) { -1 }
+  private val pageCrashTimestamps = LongArray(TAB_COUNT)
+  private val pageCrashCounts = IntArray(TAB_COUNT)
+  private val workerCrashTimestamps = LongArray(TAB_COUNT)
+  private val workerCrashCounts = IntArray(TAB_COUNT)
 
   init {
     val bgContainer = extensionManager.getBackgroundContainer()
@@ -193,23 +202,43 @@ class TabRuntimeBridge(
         cb(null)
       } else {
         wv.post {
-          if (wv.width <= 0 || wv.height <= 0) {
+          val w = wv.width
+          val h = wv.height
+          if (w <= 0 || h <= 0) {
             cb(null)
             return@post
           }
+          var bmp: Bitmap? = null
           try {
-            val bmp = Bitmap.createBitmap(wv.width, wv.height, Bitmap.Config.ARGB_8888)
-            val canvas = android.graphics.Canvas(bmp)
+            val scale = minOf(1f, minOf(720f / w.toFloat(), 1280f / h.toFloat()))
+            val outW = (w * scale).roundToInt().coerceAtLeast(1)
+            val outH = (h * scale).roundToInt().coerceAtLeast(1)
+            val created = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+            bmp = created
+            val canvas = android.graphics.Canvas(created)
+            if (scale < 1f) {
+              canvas.scale(scale, scale)
+            }
             wv.draw(canvas)
-            val baos = java.io.ByteArrayOutputStream()
-            val isPng = format.equals("png", ignoreCase = true)
-            val compressFormat = if (isPng) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
-            val mime = if (isPng) "image/png" else "image/jpeg"
-            bmp.compress(compressFormat, quality.coerceIn(10, 100), baos)
-            bmp.recycle()
-            val b64 = android.util.Base64.encodeToString(baos.toByteArray(), android.util.Base64.NO_WRAP)
-            cb("data:$mime;base64,$b64")
+            scope.launch(Dispatchers.Default) {
+              try {
+                val baos = java.io.ByteArrayOutputStream()
+                val isPng = format.equals("png", ignoreCase = true)
+                val compressFormat = if (isPng) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+                val mime = if (isPng) "image/png" else "image/jpeg"
+                created.compress(compressFormat, quality.coerceIn(10, 100), baos)
+                val b64 = android.util.Base64.encodeToString(baos.toByteArray(), android.util.Base64.NO_WRAP)
+                cb("data:$mime;base64,$b64")
+              } catch (_: Throwable) {
+                cb(null)
+              } finally {
+                if (!created.isRecycled) {
+                  created.recycle()
+                }
+              }
+            }
           } catch (_: Throwable) {
+            bmp?.let { if (!it.isRecycled) it.recycle() }
             cb(null)
           }
         }
@@ -378,6 +407,9 @@ class TabRuntimeBridge(
     val wv =
       WebView(context).apply {
         setBackgroundColor(0xFF0A0E17.toInt())
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          runCatching { setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, false) }
+        }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
           getSlotProfile(slotIndex)?.let { prof ->
             runCatching { WebViewCompat.setProfile(this, prof.name) }
@@ -411,11 +443,15 @@ class TabRuntimeBridge(
         webChromeClient =
           object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
-              updateSlotState(slotIndex) {
-                it.copy(
-                  pageProgress = newProgress,
-                  isLoading = newProgress < 100,
-                )
+              val prev = lastReportedProgress[slotIndex]
+              if (newProgress == 0 || newProgress == 100 || kotlin.math.abs(newProgress - prev) >= 12) {
+                lastReportedProgress[slotIndex] = newProgress
+                updateSlotState(slotIndex) {
+                  it.copy(
+                    pageProgress = newProgress,
+                    isLoading = newProgress < 100,
+                  )
+                }
               }
             }
 
@@ -431,6 +467,15 @@ class TabRuntimeBridge(
             ): Boolean {
               val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
               val tempWebView = WebView(context)
+              val destroyed = AtomicBoolean(false)
+              val destroyTemp = {
+                if (destroyed.compareAndSet(false, true)) {
+                  runCatching {
+                    tempWebView.stopLoading()
+                    tempWebView.destroy()
+                  }
+                }
+              }
               tempWebView.webViewClient =
                 object : WebViewClient() {
                   override fun shouldOverrideUrlLoading(
@@ -441,10 +486,19 @@ class TabRuntimeBridge(
                     if (targetUrl.isNotBlank()) {
                       view?.loadUrl(targetUrl)
                     }
-                    runCatching { tempWebView.destroy() }
+                    destroyTemp()
+                    return true
+                  }
+
+                  override fun onRenderProcessGone(
+                    v: WebView,
+                    detail: RenderProcessGoneDetail,
+                  ): Boolean {
+                    destroyTemp()
                     return true
                   }
                 }
+              view?.postDelayed({ destroyTemp() }, 4000L)
               transport.webView = tempWebView
               resultMsg.sendToTarget()
               return true
@@ -547,13 +601,42 @@ class TabRuntimeBridge(
               view: WebView,
               detail: RenderProcessGoneDetail,
             ): Boolean {
-              appendLog(
-                slotIndex,
-                "WebView renderer recovered automatically (didCrash=${detail.didCrash()})",
-              )
-              pageContainers[slotIndex].post {
-                val resumeUrl = tabUrls.get(slotIndex).ifBlank { "about:blank" }
-                initPageWebView(slotIndex, resumeUrl)
+              val now = System.currentTimeMillis()
+              if (now - pageCrashTimestamps[slotIndex] < 20_000L) {
+                pageCrashCounts[slotIndex] = pageCrashCounts[slotIndex] + 1
+              } else {
+                pageCrashCounts[slotIndex] = 1
+              }
+              pageCrashTimestamps[slotIndex] = now
+              val count = pageCrashCounts[slotIndex]
+              if (count > 3) {
+                appendLog(
+                  slotIndex,
+                  "Renderer crashed repeatedly; pausing tab to protect device memory.",
+                )
+                tabUrls.set(slotIndex, "about:blank")
+                tabStatuses.set(slotIndex, "complete")
+                updateSlotState(slotIndex) {
+                  it.copy(
+                    isRunning = false,
+                    isLoading = false,
+                    currentUrl = "about:blank",
+                    lastError = "Renderer crashed repeatedly",
+                  )
+                }
+                pageContainers[slotIndex].post { initPageWebView(slotIndex, "about:blank") }
+              } else {
+                appendLog(
+                  slotIndex,
+                  "WebView renderer recovered automatically (didCrash=${detail.didCrash()})",
+                )
+                pageContainers[slotIndex].postDelayed(
+                  {
+                    val resumeUrl = tabUrls.get(slotIndex).ifBlank { "about:blank" }
+                    initPageWebView(slotIndex, resumeUrl)
+                  },
+                  450L * count,
+                )
               }
               return true
             }
@@ -597,6 +680,9 @@ class TabRuntimeBridge(
       WebView(context).apply {
         setLayerType(View.LAYER_TYPE_SOFTWARE, null)
         setBackgroundColor(0x00000000)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          runCatching { setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, false) }
+        }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
           runCatching {
             val workerProfile = ProfileStore.getInstance().getOrCreateProfile("meta_workers")
@@ -626,7 +712,23 @@ class TabRuntimeBridge(
               view: WebView,
               detail: RenderProcessGoneDetail,
             ): Boolean {
-              workerContainer.post { initWorkerWebView(slotIndex) }
+              workerReadyFlags[slotIndex] = false
+              val now = System.currentTimeMillis()
+              if (now - workerCrashTimestamps[slotIndex] < 20_000L) {
+                workerCrashCounts[slotIndex] = workerCrashCounts[slotIndex] + 1
+              } else {
+                workerCrashCounts[slotIndex] = 1
+              }
+              workerCrashTimestamps[slotIndex] = now
+              val count = workerCrashCounts[slotIndex]
+              if (count > 3) {
+                appendLog(slotIndex, "Worker renderer crashed repeatedly; tab worker paused.")
+                updateSlotState(slotIndex) {
+                  it.copy(isRunning = false, isWorkerReady = false, lastError = "Worker crashed repeatedly")
+                }
+              } else {
+                workerContainer.postDelayed({ initWorkerWebView(slotIndex) }, 450L * count)
+              }
               return true
             }
           }
@@ -640,6 +742,9 @@ class TabRuntimeBridge(
   fun startTab(slotIndex: Int, password: String, country: CountryOption) {
     ensureSlotInitialized(slotIndex)
     setActiveSlot(slotIndex)
+    pageCrashCounts[slotIndex] = 0
+    workerCrashCounts[slotIndex] = 0
+    updateSlotState(slotIndex) { it.copy(lastError = null) }
     vaultRepo.setPassword(password)
     vaultRepo.setCountry(country)
     val payload =
@@ -672,6 +777,9 @@ class TabRuntimeBridge(
     ensureSlotInitialized(slotIndex)
     scope.launch {
       stopTab(slotIndex)
+      synchronized(pendingWorkerActions[slotIndex]) {
+        pendingWorkerActions[slotIndex].clear()
+      }
       extensionManager.clearTabFrames(slotIndex)
       clearSlotSessionData(slotIndex)
       val wv = pageWebViews[slotIndex]
@@ -702,6 +810,9 @@ class TabRuntimeBridge(
 
   fun destroyAll() {
     for (i in 0 until TAB_COUNT) {
+      synchronized(pendingWorkerActions[i]) {
+        pendingWorkerActions[i].clear()
+      }
       runCatching { docStartScriptHandlers[i]?.remove() }
       docStartScriptHandlers[i] = null
       pageWebViews[i]?.let { wv ->
@@ -720,6 +831,24 @@ class TabRuntimeBridge(
         }
       }
       workerWebViews[i] = null
+    }
+    pendingScriptCallbacks.clear()
+    pendingActionCallbacks.clear()
+    scope.cancel()
+  }
+
+  fun trimMemory(level: Int) {
+    if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+      _logs.update { it.takeLast(100) }
+      val currentStates = _tabStates.value
+      workerContainer.post {
+        for (slot in 0 until TAB_COUNT) {
+          val isRunning = currentStates.getOrNull(slot)?.isRunning == true
+          if (!isRunning) {
+            runCatching { pageWebViews[slot]?.clearCache(false) }
+          }
+        }
+      }
     }
   }
 
@@ -885,8 +1014,9 @@ class TabRuntimeBridge(
 
           window.__metaAutoDismissSaveLogin = function() {
             try {
+              if (document.hidden) return;
               var now = Date.now();
-              var bodyText = ((document.body && (document.body.innerText || document.body.textContent)) || '').toLowerCase();
+              var bodyText = ((document.body && document.body.textContent) || '').toLowerCase();
               var hostOverlay = document.getElementById('meta-ai-auto-task-overlay-host');
 
               var hasSaveLogin =
@@ -950,8 +1080,13 @@ class TabRuntimeBridge(
             } catch(_) {}
           };
 
+          var debounceTimer = null;
           var observer = new MutationObserver(function() {
-            window.__metaAutoDismissSaveLogin();
+            if (debounceTimer) return;
+            debounceTimer = setTimeout(function() {
+              debounceTimer = null;
+              window.__metaAutoDismissSaveLogin();
+            }, 350);
           });
           var rootTarget = document.documentElement || document.body;
           if (rootTarget) {
@@ -959,7 +1094,7 @@ class TabRuntimeBridge(
           }
           setInterval(function() {
             window.__metaAutoDismissSaveLogin();
-          }, 500);
+          }, 1500);
           setTimeout(function() {
             window.__metaAutoDismissSaveLogin();
           }, 150);
@@ -970,15 +1105,15 @@ class TabRuntimeBridge(
   }
 
   private fun updateSlotState(slotIndex: Int, transform: (TabSlotState) -> TabSlotState) {
-    _tabStates.value =
-      _tabStates.value.mapIndexed { i, item -> if (i == slotIndex) transform(item) else item }
+    _tabStates.update { list ->
+      list.mapIndexed { i, item -> if (i == slotIndex) transform(item) else item }
+    }
   }
 
   private fun appendLog(slotIndex: Int, message: String) {
     val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
     val line = LogLine(logSeq.incrementAndGet(), slotIndex, ts, message)
-    val current = _logs.value
-    _logs.value = (current + line).takeLast(250)
+    _logs.update { current -> (current + line).takeLast(180) }
   }
 
   inner class PageScriptBridge {

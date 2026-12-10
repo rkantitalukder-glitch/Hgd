@@ -9,32 +9,34 @@ class ExtensionJsBridge(
 ) {
   @JavascriptInterface
   fun storageGet(extId: String, keysJson: String): String {
-    return extensionManager.storageGet(extId, keysJson)
+    return runCatching { extensionManager.storageGet(extId, keysJson) }.getOrDefault("{}")
   }
 
   @JavascriptInterface
   fun storageSet(extId: String, itemsJson: String) {
-    extensionManager.storageSet(extId, itemsJson)
+    runCatching { extensionManager.storageSet(extId, itemsJson) }
   }
 
   @JavascriptInterface
   fun storageRemove(extId: String, keysJson: String) {
-    extensionManager.storageRemove(extId, keysJson)
+    runCatching { extensionManager.storageRemove(extId, keysJson) }
   }
 
   @JavascriptInterface
   fun storageClear(extId: String) {
-    extensionManager.storageClear(extId)
+    runCatching { extensionManager.storageClear(extId) }
   }
 
   @JavascriptInterface
   fun sendRuntimeMessage(extId: String, messageJson: String): String {
-    return extensionManager.handleRuntimeMessage(extId, tabIndex, messageJson)
+    return runCatching { extensionManager.handleRuntimeMessage(extId, tabIndex, messageJson) }.getOrDefault("null")
   }
 
   @JavascriptInterface
   fun dispatchRuntimeMessageAsync(extId: String, reqId: String, messageJson: String) {
-    extensionManager.dispatchRuntimeMessageToBackground(extId, tabIndex, reqId, messageJson, 0, "")
+    runCatching {
+      extensionManager.dispatchRuntimeMessageToBackground(extId, tabIndex, reqId, messageJson, 0, "")
+    }
   }
 
   @JavascriptInterface
@@ -45,27 +47,35 @@ class ExtensionJsBridge(
     frameUrl: String,
     messageJson: String,
   ) {
-    extensionManager.dispatchRuntimeMessageToBackground(extId, tabIndex, reqId, messageJson, frameId, frameUrl)
+    runCatching {
+      extensionManager.dispatchRuntimeMessageToBackground(extId, tabIndex, reqId, messageJson, frameId, frameUrl)
+    }
   }
 
   @JavascriptInterface
   fun replyRuntimeMessage(extId: String, targetTabIndex: Int, reqId: String, replyJson: String) {
-    extensionManager.onBackgroundRuntimeReply(extId, targetTabIndex, reqId, replyJson)
+    runCatching {
+      extensionManager.onBackgroundRuntimeReply(extId, targetTabIndex, reqId, replyJson)
+    }
   }
 
   @JavascriptInterface
   fun takeRuntimeReply(reqId: String): String? {
-    return extensionManager.takeRuntimeReply(reqId)
+    return runCatching { extensionManager.takeRuntimeReply(reqId) }.getOrNull()
   }
 
   @JavascriptInterface
   fun sendTabMessage(extId: String, targetTabIndex: Int, messageJson: String) {
-    extensionManager.dispatchMessageToTab(extId, targetTabIndex, "", messageJson, -1)
+    runCatching {
+      extensionManager.dispatchMessageToTab(extId, targetTabIndex, "", messageJson, -1)
+    }
   }
 
   @JavascriptInterface
   fun sendTabMessageAsync(extId: String, targetTabIndex: Int, reqId: String, messageJson: String) {
-    extensionManager.dispatchMessageToTab(extId, targetTabIndex, reqId, messageJson, -1)
+    runCatching {
+      extensionManager.dispatchMessageToTab(extId, targetTabIndex, reqId, messageJson, -1)
+    }
   }
 
   @JavascriptInterface
@@ -76,22 +86,26 @@ class ExtensionJsBridge(
     reqId: String,
     messageJson: String,
   ) {
-    extensionManager.dispatchMessageToTab(extId, targetTabIndex, reqId, messageJson, targetFrameId)
+    runCatching {
+      extensionManager.dispatchMessageToTab(extId, targetTabIndex, reqId, messageJson, targetFrameId)
+    }
   }
 
   @JavascriptInterface
   fun queryTabsJson(): String {
-    return extensionManager.queryTabsJson()
+    return runCatching { extensionManager.queryTabsJson() }.getOrDefault("[]")
   }
 
   @JavascriptInterface
   fun captureVisibleTab(extId: String, reqId: String, tabId: Int, format: String, quality: Int) {
-    extensionManager.captureVisibleTabAsync(extId, reqId, tabId, format, quality)
+    runCatching {
+      extensionManager.captureVisibleTabAsync(extId, reqId, tabId, format, quality)
+    }
   }
 
   @JavascriptInterface
   fun getContextsJson(extId: String, filterJson: String): String {
-    return extensionManager.getContextsJson(extId, filterJson)
+    return runCatching { extensionManager.getContextsJson(extId, filterJson) }.getOrDefault("[]")
   }
 
   @JavascriptInterface
@@ -103,7 +117,9 @@ class ExtensionJsBridge(
     headersJson: String,
     body: String,
   ) {
-    extensionManager.executeNativeFetchAsync(extId, reqId, url, method, headersJson, body, bodyIsBase64 = false)
+    runCatching {
+      extensionManager.executeNativeFetchAsync(extId, reqId, url, method, headersJson, body, bodyIsBase64 = false)
+    }
   }
 
   @JavascriptInterface
@@ -115,37 +131,39 @@ class ExtensionJsBridge(
     headersJson: String,
     bodyBase64: String,
   ) {
-    extensionManager.executeNativeFetchAsync(extId, reqId, url, method, headersJson, bodyBase64, bodyIsBase64 = true)
+    runCatching {
+      extensionManager.executeNativeFetchAsync(extId, reqId, url, method, headersJson, bodyBase64, bodyIsBase64 = true)
+    }
   }
 
   @JavascriptInterface
   fun takeFetchReply(reqId: String): String? {
-    return extensionManager.takeFetchReply(reqId)
+    return runCatching { extensionManager.takeFetchReply(reqId) }.getOrNull()
   }
 
   @JavascriptInterface
   fun createOffscreen(extId: String, relUrl: String) {
-    extensionManager.openOffscreenWebView(extId, relUrl)
+    runCatching { extensionManager.openOffscreenWebView(extId, relUrl) }
   }
 
   @JavascriptInterface
   fun closeOffscreen(extId: String) {
-    extensionManager.closeOffscreenWebView(extId)
+    runCatching { extensionManager.closeOffscreenWebView(extId) }
   }
 
   @JavascriptInterface
   fun hasOffscreen(extId: String): Boolean {
-    return extensionManager.hasOffscreenWebView(extId)
+    return runCatching { extensionManager.hasOffscreenWebView(extId) }.getOrDefault(false)
   }
 
   @JavascriptInterface
   fun requestMainFrameEval(extId: String, relPath: String) {
-    extensionManager.evalAssetInMainFrame(tabIndex, extId, relPath)
+    runCatching { extensionManager.evalAssetInMainFrame(tabIndex, extId, relPath) }
   }
 
   @JavascriptInterface
   fun requestMainFrameEvalFiles(extId: String, filesJson: String) {
-    extensionManager.evalRuleInMainFrame(tabIndex, extId, filesJson)
+    runCatching { extensionManager.evalRuleInMainFrame(tabIndex, extId, filesJson) }
   }
 
   @JavascriptInterface
@@ -158,16 +176,18 @@ class ExtensionJsBridge(
     argsJson: String,
     filesJson: String,
   ) {
-    extensionManager.executeScriptingInTab(
-      extId = extId,
-      reqId = reqId,
-      targetTabId = targetTabId,
-      allFrames = allFrames,
-      frameIdsJson = "[]",
-      funcStr = funcStr,
-      argsJson = argsJson,
-      filesJson = filesJson,
-    )
+    runCatching {
+      extensionManager.executeScriptingInTab(
+        extId = extId,
+        reqId = reqId,
+        targetTabId = targetTabId,
+        allFrames = allFrames,
+        frameIdsJson = "[]",
+        funcStr = funcStr,
+        argsJson = argsJson,
+        filesJson = filesJson,
+      )
+    }
   }
 
   @JavascriptInterface
@@ -181,21 +201,25 @@ class ExtensionJsBridge(
     argsJson: String,
     filesJson: String,
   ) {
-    extensionManager.executeScriptingInTab(
-      extId = extId,
-      reqId = reqId,
-      targetTabId = targetTabId,
-      allFrames = allFrames,
-      frameIdsJson = frameIdsJson,
-      funcStr = funcStr,
-      argsJson = argsJson,
-      filesJson = filesJson,
-    )
+    runCatching {
+      extensionManager.executeScriptingInTab(
+        extId = extId,
+        reqId = reqId,
+        targetTabId = targetTabId,
+        allFrames = allFrames,
+        frameIdsJson = frameIdsJson,
+        funcStr = funcStr,
+        argsJson = argsJson,
+        filesJson = filesJson,
+      )
+    }
   }
 
   @JavascriptInterface
   fun scriptingManageContentScripts(extId: String, action: String, payloadJson: String): String {
-    return extensionManager.manageDynamicContentScripts(extId, action, payloadJson)
+    return runCatching {
+      extensionManager.manageDynamicContentScripts(extId, action, payloadJson)
+    }.getOrDefault("[]")
   }
 
   @JavascriptInterface
@@ -207,53 +231,59 @@ class ExtensionJsBridge(
     cssText: String,
     filesJson: String,
   ) {
-    extensionManager.insertCssInTab(extId, targetTabId, allFrames, frameIdsJson, cssText, filesJson)
+    runCatching {
+      extensionManager.insertCssInTab(extId, targetTabId, allFrames, frameIdsJson, cssText, filesJson)
+    }
   }
 
   @JavascriptInterface
   fun registerFrame(frameId: Int, frameUrl: String, parentFrameId: Int) {
-    extensionManager.registerTabFrame(tabIndex, frameId, frameUrl, parentFrameId)
+    runCatching { extensionManager.registerTabFrame(tabIndex, frameId, frameUrl, parentFrameId) }
   }
 
   @JavascriptInterface
   fun getTabFramesJson(tabId: Int): String {
-    return extensionManager.getTabFramesJson(tabId)
+    return runCatching { extensionManager.getTabFramesJson(tabId) }.getOrDefault("[]")
   }
 
   @JavascriptInterface
   fun dnrManageRules(extId: String, scopeType: String, action: String, payloadJson: String): String {
-    return extensionManager.manageDnrRules(extId, scopeType, action, payloadJson)
+    return runCatching {
+      extensionManager.manageDnrRules(extId, scopeType, action, payloadJson)
+    }.getOrDefault("[]")
   }
 
   @JavascriptInterface
   fun readTextAsset(extId: String, relPath: String): String {
-    return extensionManager.readTextAsset(extId, relPath).orEmpty()
+    return runCatching { extensionManager.readTextAsset(extId, relPath).orEmpty() }.getOrDefault("")
   }
 
   @JavascriptInterface
   fun readAssetMeta(extId: String, relPath: String): String {
-    return extensionManager.readAssetMeta(extId, relPath)
+    return runCatching { extensionManager.readAssetMeta(extId, relPath) }.getOrDefault("{\"ok\":false}")
   }
 
   @JavascriptInterface
   fun readAssetChunk(extId: String, relPath: String, offset: Long, length: Int): String {
-    return extensionManager.readAssetChunkBase64(extId, relPath, offset, length)
+    return runCatching { extensionManager.readAssetChunkBase64(extId, relPath, offset, length) }.getOrDefault("")
   }
 
   @JavascriptInterface
   fun logEvent(extId: String, level: String, message: String) {
-    val cleanMsg = message.trim()
-    if (cleanMsg.isBlank()) return
-    val safeLevel = level.trim().ifBlank { "info" }.uppercase()
-    val extName = extensionManager.extensions.value.firstOrNull { it.id == extId }?.name ?: extId
-    val formatted =
-      JSONObject()
-        .apply {
-          put("extId", extId)
-          put("level", safeLevel)
-          put("message", cleanMsg)
-        }
-        .toString()
-    extensionManager.emitLog(tabIndex, safeLevel, "[Ext:$extName] $cleanMsg ($formatted)")
+    runCatching {
+      val cleanMsg = message.trim()
+      if (cleanMsg.isBlank()) return
+      val safeLevel = level.trim().ifBlank { "info" }.uppercase()
+      val extName = extensionManager.extensions.value.firstOrNull { it.id == extId }?.name ?: extId
+      val formatted =
+        JSONObject()
+          .apply {
+            put("extId", extId)
+            put("level", safeLevel)
+            put("message", cleanMsg)
+          }
+          .toString()
+      extensionManager.emitLog(tabIndex, safeLevel, "[Ext:$extName] $cleanMsg ($formatted)")
+    }
   }
 }

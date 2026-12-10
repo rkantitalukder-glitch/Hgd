@@ -3,6 +3,7 @@ package com.example.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,6 +25,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
@@ -57,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.model.CountryOption
 import com.example.model.LogLine
 import com.example.model.VaultAccount
 import com.example.storage.TotpCodeGenerator
@@ -201,12 +204,12 @@ fun VaultLogsScreen(
         ) {
           Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-              text = "No Saved Accounts Yet",
+              text = stringResource(R.string.vault_empty_title),
               style = MaterialTheme.typography.titleMedium,
               color = TextPrimary,
             )
             Text(
-              text = "Completed Meta accounts automatically save credentials, 2FA TOTP secrets, and meta_vault.xlsx here.",
+              text = stringResource(R.string.vault_empty_desc),
               style = MaterialTheme.typography.bodySmall,
               color = TextSecondary,
             )
@@ -222,8 +225,11 @@ fun VaultLogsScreen(
               account = acc,
               nowMs = nowMs,
               onCopy = { label, value ->
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText(label, value))
+                if (value.isNotBlank()) {
+                  val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                  cm.setPrimaryClip(ClipData.newPlainText(label, value))
+                  Toast.makeText(context, "$label copied", Toast.LENGTH_SHORT).show()
+                }
               },
             )
           }
@@ -349,6 +355,14 @@ private fun VaultAccountCard(
 ) {
   val code = TotpCodeGenerator.generateCode(account.twoFaKey, nowMs)
   val secsLeft = TotpCodeGenerator.secondsRemaining(nowMs)
+  var copiedField by remember { mutableStateOf<String?>(null) }
+
+  LaunchedEffect(copiedField) {
+    if (copiedField != null) {
+      delay(1300L)
+      copiedField = null
+    }
+  }
 
   Column(
     modifier =
@@ -358,14 +372,24 @@ private fun VaultAccountCard(
         .background(DeepSpaceCard)
         .border(1.dp, DeepSpaceCardBorder, RoundedCornerShape(12.dp))
         .padding(12.dp),
-    verticalArrangement = Arrangement.spacedBy(6.dp),
+    verticalArrangement = Arrangement.spacedBy(4.dp),
   ) {
     Row(
       modifier = Modifier.fillMaxWidth(),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-      Column(modifier = Modifier.weight(1f)) {
+      Column(
+        modifier =
+          Modifier
+            .weight(1f)
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(enabled = account.phone.isNotBlank()) {
+              copiedField = "phone"
+              onCopy("Number", account.phone)
+            }
+            .padding(vertical = 2.dp),
+      ) {
         Text(
           text = account.phone.ifBlank { "No phone" },
           style = MaterialTheme.typography.titleMedium,
@@ -373,8 +397,9 @@ private fun VaultAccountCard(
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
+        val countryOpt = CountryOption.fromCode(account.country)
         Text(
-          text = "${account.country} • ${account.username.ifBlank { account.email }}",
+          text = "${countryOpt.flag} ${countryOpt.code} • ${account.username.ifBlank { account.email }}",
           style = MaterialTheme.typography.bodySmall,
           color = TextSecondary,
           maxLines = 1,
@@ -382,23 +407,55 @@ private fun VaultAccountCard(
         )
       }
 
-      // Live TOTP Badge
       Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier =
-          Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(NeonCyan.copy(alpha = 0.14f))
-            .border(1.dp, NeonCyan.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
-            .clickable { onCopy("TOTP", code) }
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
       ) {
-        Text(
-          text = "$code (${secsLeft}s)",
-          style = MaterialTheme.typography.labelMedium,
-          color = NeonCyan,
-          fontWeight = FontWeight.Bold,
-        )
+        IconButton(
+          onClick = {
+            if (account.phone.isNotBlank()) {
+              copiedField = "phone"
+              onCopy("Number", account.phone)
+            }
+          },
+          enabled = account.phone.isNotBlank(),
+          modifier = Modifier.size(48.dp).testTag("copy_phone_button"),
+        ) {
+          Icon(
+            imageVector = if (copiedField == "phone") Icons.Default.Check else Icons.Default.ContentCopy,
+            contentDescription = stringResource(R.string.cd_copy_phone),
+            tint =
+              when {
+                copiedField == "phone" -> NeonGreen
+                account.phone.isNotBlank() -> TextSecondary
+                else -> TextMuted
+              },
+            modifier = Modifier.size(16.dp),
+          )
+        }
+
+        // Live TOTP Badge
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          modifier =
+            Modifier
+              .clip(RoundedCornerShape(8.dp))
+              .background(NeonCyan.copy(alpha = 0.14f))
+              .border(1.dp, NeonCyan.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+              .clickable {
+                copiedField = "totp"
+                onCopy("TOTP", code)
+              }
+              .padding(horizontal = 10.dp, vertical = 6.dp)
+              .testTag("copy_totp_button"),
+        ) {
+          Text(
+            text = "$code (${secsLeft}s)",
+            style = MaterialTheme.typography.labelMedium,
+            color = if (copiedField == "totp") NeonGreen else NeonCyan,
+            fontWeight = FontWeight.Bold,
+          )
+        }
       }
     }
 
@@ -413,16 +470,30 @@ private fun VaultAccountCard(
         color = NeonGreen,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.weight(1f),
+        modifier =
+          Modifier
+            .weight(1f)
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(enabled = account.twoFaKey.isNotBlank()) {
+              copiedField = "2fa"
+              onCopy("2FA Key", account.twoFaKey)
+            }
+            .padding(vertical = 4.dp),
       )
       IconButton(
-        onClick = { onCopy("2FA Key", account.twoFaKey) },
-        modifier = Modifier.size(48.dp),
+        onClick = {
+          if (account.twoFaKey.isNotBlank()) {
+            copiedField = "2fa"
+            onCopy("2FA Key", account.twoFaKey)
+          }
+        },
+        enabled = account.twoFaKey.isNotBlank(),
+        modifier = Modifier.size(48.dp).testTag("copy_2fa_button"),
       ) {
         Icon(
-          Icons.Default.ContentCopy,
-          contentDescription = "Copy 2FA key",
-          tint = TextSecondary,
+          imageVector = if (copiedField == "2fa") Icons.Default.Check else Icons.Default.ContentCopy,
+          contentDescription = stringResource(R.string.cd_copy_2fa),
+          tint = if (copiedField == "2fa") NeonGreen else TextSecondary,
           modifier = Modifier.size(16.dp),
         )
       }

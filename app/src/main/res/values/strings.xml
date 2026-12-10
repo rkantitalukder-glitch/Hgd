@@ -21,4 +21,8 @@
     <string name="cd_refresh_tab">Refresh tab</string>
     <string name="cd_close_zoom">Return to 2x2 grid</string>
     <string name="cd_delete_extension">Remove extension</string>
+    <string name="cd_copy_phone">Copy phone number</string>
+    <string name="cd_copy_2fa">Copy 2FA key</string>
+    <string name="vault_empty_title">No Saved Accounts Yet</string>
+    <string name="vault_empty_desc">Completed Meta accounts save credentials and 2FA TOTP secrets here. Tap Download above when you want to export all accounts to Excel.</string>
 </resources>

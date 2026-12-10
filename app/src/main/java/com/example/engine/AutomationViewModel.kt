@@ -2,10 +2,12 @@ package com.example.engine
 
 import android.annotation.SuppressLint
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.webkit.ConsoleMessage
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -348,6 +350,15 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
               view.evaluateJavascript(initScript, null)
             }
           }
+
+          override fun onRenderProcessGone(
+            view: WebView,
+            detail: RenderProcessGoneDetail,
+          ): Boolean {
+            closeExtensionPopup()
+            runCatching { view.destroy() }
+            return true
+          }
         }
 
       activePopupRef = WeakReference(ext.id to this)
@@ -401,6 +412,14 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
 
   fun dismissBanner() {
     _statusBanner.value = null
+  }
+
+  fun onTrimMemory(level: Int) {
+    if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+      activePopupRef?.get()?.second?.let { runCatching { it.clearCache(false) } }
+    }
+    tabBridge.trimMemory(level)
+    extensionManager.trimMemory(level)
   }
 
   override fun onCleared() {
