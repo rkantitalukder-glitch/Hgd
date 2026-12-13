@@ -366,19 +366,19 @@ class MetaAutoProTest {
 
     // Verify XOR-split runtime URL assembly matches expected endpoints cleanly
     assertEquals(
-      "https://api.github.com/repos/milon77777778-code/IN-SHA-ALLAH/contents/Userkey.txt?ref=main",
+      "https://api.github.com/repos/rkantitalukder-glitch/-ojantha-nexus-license/contents/Userkey.txt?ref=main",
       com.example.security.RuntimeEndpointAssembler.buildKeyApiUrl(),
     )
     assertEquals(
-      "https://raw.githubusercontent.com/milon77777778-code/IN-SHA-ALLAH/main/Userkey.txt?t=12345",
+      "https://raw.githubusercontent.com/rkantitalukder-glitch/-ojantha-nexus-license/main/Userkey.txt?t=12345",
       com.example.security.RuntimeEndpointAssembler.buildKeyRawUrl(12345L),
     )
     assertEquals(
-      "https://api.github.com/repos/milon77777778-code/IN-SHA-ALLAH/contents/Update.json?ref=main",
+      "https://api.github.com/repos/rkantitalukder-glitch/-ojantha-nexus-license/contents/Update.json?ref=main",
       com.example.security.RuntimeEndpointAssembler.buildUpdateApiUrl(),
     )
     assertEquals(
-      "https://raw.githubusercontent.com/milon77777778-code/IN-SHA-ALLAH/main/Update.json?t=999",
+      "https://raw.githubusercontent.com/rkantitalukder-glitch/-ojantha-nexus-license/main/Update.json?t=999",
       com.example.security.RuntimeEndpointAssembler.buildUpdateRawUrl(999L),
     )
     assertEquals(
@@ -400,13 +400,15 @@ class MetaAutoProTest {
     var updateResponseCode = 404
     var updateBody = ""
 
+    var mockServerTimeMs: Long? = null
+
     val mockTransport =
       object : com.example.security.RemoteLicenseTransport {
         override suspend fun fetchText(url: String, isGitHubApi: Boolean): com.example.security.RemoteFetchResult {
           return if (url.contains("Update.json")) {
-            com.example.security.RemoteFetchResult(updateResponseCode, updateBody)
+            com.example.security.RemoteFetchResult(updateResponseCode, updateBody, serverTimeMs = mockServerTimeMs)
           } else {
-            com.example.security.RemoteFetchResult(keyResponseCode, keyApiBody)
+            com.example.security.RemoteFetchResult(keyResponseCode, keyApiBody, serverTimeMs = mockServerTimeMs)
           }
         }
       }
@@ -465,6 +467,36 @@ class MetaAutoProTest {
     val stateTampered = tamperedRepo.verifyLiveAccess()
     assertTrue(stateTampered is com.example.security.GateUiState.Locked)
     assertEquals(com.example.security.LockReason.TAMPERED, (stateTampered as com.example.security.GateUiState.Locked).reason)
+
+    // 7. Timed licenses (20 min / 2d / 5d / 30d / lifetime) verified against serverTimeMs
+    val fixedNow = 1_760_000_000_000L
+    mockServerTimeMs = fixedNow
+    updateResponseCode = 404
+    updateBody = ""
+
+    // Active 20-minute timed key unlocks with non-null expiresAtMs
+    val encodedTimedActive =
+      android.util.Base64.encodeToString("$hwid1|${fixedNow + 1_200_000L}\n".toByteArray(), android.util.Base64.NO_WRAP)
+    keyApiBody = JSONObject().put("encoding", "base64").put("content", encodedTimedActive).toString()
+    val stateTimedActive = repo.verifyLiveAccess()
+    assertTrue(stateTimedActive is com.example.security.GateUiState.Unlocked)
+    assertEquals(fixedNow + 1_200_000L, (stateTimedActive as com.example.security.GateUiState.Unlocked).expiresAtMs)
+
+    // Expired timed key stays locked with LockReason.EXPIRED
+    val encodedTimedExpired =
+      android.util.Base64.encodeToString("$hwid1|${fixedNow - 1_000L}\n".toByteArray(), android.util.Base64.NO_WRAP)
+    keyApiBody = JSONObject().put("encoding", "base64").put("content", encodedTimedExpired).toString()
+    val stateTimedExpired = repo.verifyLiveAccess()
+    assertTrue(stateTimedExpired is com.example.security.GateUiState.Locked)
+    assertEquals(com.example.security.LockReason.EXPIRED, (stateTimedExpired as com.example.security.GateUiState.Locked).reason)
+
+    // Explicit LIFETIME token unlocks with expiresAtMs == null
+    val encodedLifetime =
+      android.util.Base64.encodeToString("$hwid1|LIFETIME\n".toByteArray(), android.util.Base64.NO_WRAP)
+    keyApiBody = JSONObject().put("encoding", "base64").put("content", encodedLifetime).toString()
+    val stateLifetime = repo.verifyLiveAccess()
+    assertTrue(stateLifetime is com.example.security.GateUiState.Unlocked)
+    assertEquals(null, (stateLifetime as com.example.security.GateUiState.Unlocked).expiresAtMs)
   }
 
   @Test

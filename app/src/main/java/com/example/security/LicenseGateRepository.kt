@@ -1,6 +1,9 @@
 package com.example.security
 
 import android.util.Base64
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -17,6 +20,7 @@ data class RemoteFetchResult(
   val code: Int,
   val body: String?,
   val error: Throwable? = null,
+  val serverTimeMs: Long? = null,
 )
 
 class OkHttpLicenseTransport : RemoteLicenseTransport {
@@ -44,7 +48,8 @@ class OkHttpLicenseTransport : RemoteLicenseTransport {
           }
           client.newCall(builder.build()).execute().use { resp ->
             val raw = resp.body?.string()
-            RemoteFetchResult(code = resp.code, body = raw)
+            val serverDateMs = resp.headers.getDate("Date")?.time
+            RemoteFetchResult(code = resp.code, body = raw, serverTimeMs = serverDateMs)
           }
         }
         .getOrElse { err ->
@@ -92,7 +97,7 @@ class LicenseGateRepository(
     }
 
     // 3. Live Fail-Closed HWID Check against Userkey.txt (no local approval flag ever saved)
-    val keyText =
+    val keyPayload =
       fetchUserKeysLive()
         ?: return GateUiState.Locked(
           hwid = hwid,
@@ -100,21 +105,108 @@ class LicenseGateRepository(
           detailMessage = "Unable to verify license online. Connect to the internet and retry.",
         )
 
-    val matched =
-      keyText
-        .lineSequence()
-        .map { it.trim() }
-        .any { line -> line.isNotEmpty() && line == hwid }
+    val effectiveNowMs = keyPayload.serverTimeMs ?: System.currentTimeMillis()
+    return evaluateUserKeyMatch(keyPayload.content, hwid, effectiveNowMs)
+  }
 
-    return if (matched) {
-      GateUiState.Unlocked(hwid = hwid, verifiedAtMs = System.currentTimeMillis())
-    } else {
-      GateUiState.Locked(
-        hwid = hwid,
-        reason = LockReason.UNREGISTERED,
-        detailMessage = "This device is not registered in the license list yet.",
-      )
+  private data class UserKeysPayload(
+    val content: String,
+    val serverTimeMs: Long?,
+  )
+
+  internal fun evaluateUserKeyMatch(
+    keyText: String,
+    hwid: String,
+    effectiveNowMs: Long,
+  ): GateUiState {
+    var hasLifetime = false
+    var bestExpiryMs: Long? = null
+    var sawExpired = false
+
+    for (rawLine in keyText.lineSequence()) {
+      val cleanLine = rawLine.substringBefore('#').trim()
+      if (cleanLine.isEmpty() || cleanLine.startsWith("//")) continue
+      val parts = cleanLine.split('|')
+      val candidateHwid = parts[0].trim()
+      if (!candidateHwid.equals(hwid, ignoreCase = true)) continue
+
+      val expirySpec = parts.getOrNull(1)?.trim().orEmpty()
+      if (
+        expirySpec.isEmpty() ||
+          expirySpec.equals("LIFETIME", ignoreCase = true) ||
+          expirySpec.equals("PERMANENT", ignoreCase = true) ||
+          expirySpec.equals("PERM", ignoreCase = true) ||
+          expirySpec.equals("NEVER", ignoreCase = true) ||
+          expirySpec == "0"
+      ) {
+        hasLifetime = true
+        break
+      }
+
+      val parsedExpiryMs = parseExpiryTimestampMs(expirySpec) ?: continue
+      if (effectiveNowMs <= parsedExpiryMs) {
+        if (bestExpiryMs == null || parsedExpiryMs > bestExpiryMs) {
+          bestExpiryMs = parsedExpiryMs
+        }
+      } else {
+        sawExpired = true
+      }
     }
+
+    return when {
+      hasLifetime ->
+        GateUiState.Unlocked(
+          hwid = hwid,
+          verifiedAtMs = effectiveNowMs,
+          expiresAtMs = null,
+        )
+      bestExpiryMs != null ->
+        GateUiState.Unlocked(
+          hwid = hwid,
+          verifiedAtMs = effectiveNowMs,
+          expiresAtMs = bestExpiryMs,
+        )
+      sawExpired ->
+        GateUiState.Locked(
+          hwid = hwid,
+          reason = LockReason.EXPIRED,
+          detailMessage = "Your timed license has expired. Request a renewal to continue.",
+        )
+      else ->
+        GateUiState.Locked(
+          hwid = hwid,
+          reason = LockReason.UNREGISTERED,
+          detailMessage = "This device is not registered in the license list yet.",
+        )
+    }
+  }
+
+  private fun parseExpiryTimestampMs(raw: String): Long? {
+    val numeric = raw.toLongOrNull()
+    if (numeric != null && numeric > 0L) {
+      return if (numeric < 100_000_000_000L) numeric * 1000L else numeric
+    }
+
+    val patterns =
+      listOf(
+        "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+        "yyyy-MM-dd'T'HH:mm:ss'Z'",
+        "yyyy-MM-dd HH:mm:ss",
+        "yyyy-MM-dd",
+      )
+    val utc = TimeZone.getTimeZone("UTC")
+    for (pattern in patterns) {
+      val parsed =
+        runCatching {
+            SimpleDateFormat(pattern, Locale.US).apply {
+              timeZone = utc
+              isLenient = false
+            }.parse(raw)?.time
+          }
+          .getOrNull()
+      if (parsed != null) return parsed
+    }
+    return null
   }
 
   private sealed class UpdateFetchOutcome {
@@ -176,17 +268,19 @@ class LicenseGateRepository(
     return UpdateFetchOutcome.Required(info)
   }
 
-  private suspend fun fetchUserKeysLive(): String? {
+  private suspend fun fetchUserKeysLive(): UserKeysPayload? {
     val apiUrl = RuntimeEndpointAssembler.buildKeyApiUrl()
     val apiRes = transport.fetchText(apiUrl, isGitHubApi = true)
     if (apiRes.code == 200 && !apiRes.body.isNullOrBlank()) {
-      decodeGitHubContentPayload(apiRes.body)?.let { return it }
+      decodeGitHubContentPayload(apiRes.body)?.let { decoded ->
+        return UserKeysPayload(decoded, apiRes.serverTimeMs)
+      }
     }
 
     val rawUrl = RuntimeEndpointAssembler.buildKeyRawUrl(System.currentTimeMillis())
     val rawRes = transport.fetchText(rawUrl, isGitHubApi = false)
     if (rawRes.code == 200 && rawRes.body != null) {
-      return rawRes.body
+      return UserKeysPayload(rawRes.body, rawRes.serverTimeMs)
     }
     return null
   }

@@ -6,6 +6,7 @@ import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.SystemClock
 import android.webkit.ConsoleMessage
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
@@ -28,9 +29,11 @@ import com.example.model.VaultAccount
 import com.example.security.DeviceIdentityProvider
 import com.example.security.GateUiState
 import com.example.security.LicenseGateRepository
+import com.example.security.LockReason
 import com.example.security.RuntimeIntegrityGuard
 import com.example.storage.VaultRepository
 import java.lang.ref.WeakReference
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -93,6 +96,8 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
   private var activePopupRef: WeakReference<Pair<String, WebView>>? = null
   private var slotsInitialized = false
   @Volatile private var lastVerifyCheckAtMs = 0L
+  @Volatile private var lastVerifyElapsedMs = 0L
+  private var expiryWatcherJob: Job? = null
 
   init {
     com.example.license.LicenseManager.warmUpSessionState(application)
@@ -131,8 +136,19 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
         try {
           val nextState = licenseRepo.verifyLiveAccess()
           lastVerifyCheckAtMs = System.currentTimeMillis()
+          lastVerifyElapsedMs = SystemClock.elapsedRealtime()
+          expiryWatcherJob?.cancel()
           if (nextState !is GateUiState.Unlocked) {
             stopAllTabsInternal()
+          } else if (nextState.expiresAtMs != null) {
+            val remainingMs = nextState.expiresAtMs - nextState.verifiedAtMs
+            expiryWatcherJob =
+              viewModelScope.launch {
+                val waitMs =
+                  if (remainingMs <= 0L) 200L else minOf(remainingMs, 1_800_000L) + 1_000L
+                delay(waitMs)
+                verifyAccessAndUpdate(forceUiChecking = false)
+              }
           }
           _gateUiState.value = nextState
         } finally {
@@ -146,6 +162,24 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
     val gate = _gateUiState.value
     if (gate !is GateUiState.Unlocked) {
       return false
+    }
+    val expiresAtMs = gate.expiresAtMs
+    if (expiresAtMs != null) {
+      val estimatedNowMs =
+        gate.verifiedAtMs + (SystemClock.elapsedRealtime() - lastVerifyElapsedMs).coerceAtLeast(0L)
+      if (estimatedNowMs > expiresAtMs) {
+        stopAllTabsInternal()
+        _gateUiState.value =
+          GateUiState.Locked(
+            hwid = gate.hwid,
+            reason = LockReason.EXPIRED,
+            detailMessage = "Your timed license has expired. Request a renewal to continue.",
+          )
+        if (!verifyMutex.isLocked) {
+          verifyAccessAndUpdate(forceUiChecking = false)
+        }
+        return false
+      }
     }
     val now = System.currentTimeMillis()
     if (now - lastVerifyCheckAtMs > 15_000L && !verifyMutex.isLocked) {

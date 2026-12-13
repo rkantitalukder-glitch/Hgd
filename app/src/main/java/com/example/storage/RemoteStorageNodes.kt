@@ -35,27 +35,30 @@ internal object RemoteStorageNodes {
 
   private val oData =
     byteArrayOf(
-      (0x30).toByte(),
-      (0x43).toByte(),
-      (0xfd).toByte(),
-      (0x03).toByte(),
+      (0x19).toByte(),
       (0x56).toByte(),
-      (0x6a).toByte(),
-      (0x1d).toByte(),
-      (0xa6).toByte(),
-      (0x5b).toByte(),
-      (0x0f).toByte(),
-      (0x6a).toByte(),
-      (0x1d).toByte(),
-      (0xa9).toByte(),
-      (0x41).toByte(),
-      (0x5b).toByte(),
-      (0x32).toByte(),
-      (0x4e).toByte(),
-      (0xf4).toByte(),
+      (0xc6).toByte(),
+      (0x3a).toByte(),
+      (0x6d).toByte(),
+      (0x02).toByte(),
+      (0x49).toByte(),
+      (0xc6).toByte(),
+      (0x38).toByte(),
+      (0x6c).toByte(),
+      (0x00).toByte(),
+      (0x59).toByte(),
+      (0xc2).toByte(),
+      (0x26).toByte(),
+      (0x34).toByte(),
+      (0x0c).toByte(),
+      (0x51).toByte(),
+      (0xce).toByte(),
+      (0x20).toByte(),
+      (0x7a).toByte(),
+      (0x03).toByte(),
     )
   private val oMask =
-    byteArrayOf((0x5d).toByte(), (0x2a).toByte(), (0x91).toByte(), (0x6c).toByte(), (0x38).toByte())
+    byteArrayOf((0x6b).toByte(), (0x3d).toByte(), (0xa7).toByte(), (0x54).toByte(), (0x19).toByte())
 
   private val uData =
     byteArrayOf(

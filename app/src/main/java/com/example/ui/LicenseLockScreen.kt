@@ -243,7 +243,9 @@ fun LicenseLockScreen(
               Modifier
                 .size(6.dp)
                 .clip(CircleShape)
-                .background(if (reason == LockReason.TAMPERED) amber else green)
+                .background(
+                  if (reason == LockReason.TAMPERED || reason == LockReason.EXPIRED) amber else green
+                )
           )
           Spacer(modifier = Modifier.width(7.dp))
           Text(
@@ -343,6 +345,7 @@ fun LicenseLockScreen(
       val headline =
         when {
           isChecking -> "Verifying your device"
+          reason == LockReason.EXPIRED -> "License expired"
           reason == LockReason.OFFLINE_OR_ERROR -> "Connection required"
           reason == LockReason.TAMPERED -> "Security check failed"
           else -> "Activation required"
@@ -463,6 +466,7 @@ fun LicenseLockScreen(
               val chipText =
                 when {
                   isChecking -> "CHECKING"
+                  reason == LockReason.EXPIRED -> "EXPIRED"
                   reason == LockReason.OFFLINE_OR_ERROR -> "OFFLINE"
                   reason == LockReason.TAMPERED -> "BLOCKED"
                   else -> "NOT ACTIVATED"

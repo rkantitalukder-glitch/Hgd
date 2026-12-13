@@ -3,20 +3,31 @@ package com.example.engine
 internal object RuntimeAssetSegments {
   private val nData =
     byteArrayOf(
-      (0x27).toByte(),
-      (0x7b).toByte(),
-      (0xec).toByte(),
-      (0x19).toByte(),
-      (0x26).toByte(),
-      (0x74).toByte(),
-      (0xec).toByte(),
-      (0x0b).toByte(),
+      (0x59).toByte(),
+      (0x40).toByte(),
+      (0xa2).toByte(),
+      (0x30).toByte(),
+      (0xf0).toByte(),
+      (0x00).toByte(),
+      (0x47).toByte(),
+      (0xa9).toByte(),
+      (0x7c).toByte(),
+      (0xf0).toByte(),
+      (0x11).toByte(),
+      (0x57).toByte(),
+      (0xbd).toByte(),
       (0x22).toByte(),
-      (0x79).toByte(),
-      (0x80).toByte(),
-      (0x02).toByte(),
+      (0xb3).toByte(),
+      (0x18).toByte(),
+      (0x46).toByte(),
+      (0xab).toByte(),
+      (0x34).toByte(),
+      (0xf0).toByte(),
+      (0x07).toByte(),
+      (0x4a).toByte(),
     )
-  private val nMask = byteArrayOf((0x6e).toByte(), (0x35).toByte(), (0xc1).toByte(), (0x4a).toByte())
+  private val nMask =
+    byteArrayOf((0x74).toByte(), (0x2f).toByte(), (0xc8).toByte(), (0x51).toByte(), (0x9e).toByte())
 
   private val kData =
     byteArrayOf(

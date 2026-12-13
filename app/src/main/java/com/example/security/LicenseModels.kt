@@ -2,6 +2,7 @@ package com.example.security
 
 enum class LockReason {
   UNREGISTERED,
+  EXPIRED,
   OFFLINE_OR_ERROR,
   TAMPERED,
 }
@@ -38,5 +39,6 @@ sealed class GateUiState {
   data class Unlocked(
     override val hwid: String,
     val verifiedAtMs: Long,
+    val expiresAtMs: Long? = null,
   ) : GateUiState()
 }
