@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -65,17 +66,19 @@ import com.example.model.VaultAccount
 import com.example.storage.TotpCodeGenerator
 import com.example.ui.theme.DeepSpaceBg
 import com.example.ui.theme.DeepSpaceCard
-import com.example.ui.theme.DeepSpaceCardBorder
-import com.example.ui.theme.ElectricBlue
+import com.example.ui.theme.GlassBorder
 import com.example.ui.theme.JetBrainsMonoFont
+import com.example.ui.theme.LocalPerformanceProfile
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonGreen
+import com.example.ui.theme.NeonOrange
 import com.example.ui.theme.NeonPurple
 import com.example.ui.theme.NeonRed
-import com.example.ui.theme.SolarOrange
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.appleGlassSurface
+import com.example.ui.theme.pressableScale
 import kotlinx.coroutines.delay
 
 @Composable
@@ -90,231 +93,272 @@ fun VaultLogsScreen(
 ) {
   BackHandler { onBackToBrowser() }
 
+  val profile = LocalPerformanceProfile.current
   val context = LocalContext.current
   var showVaultTab by remember { mutableStateOf(true) }
   var logFilterSlot by remember { mutableIntStateOf(-1) }
   var confirmClearDialog by remember { mutableStateOf(false) }
   var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-  LaunchedEffect(Unit) {
+  // Tick TOTP countdown only when Vault tab is visible and has saved accounts
+  LaunchedEffect(showVaultTab, accounts.isNotEmpty()) {
+    if (!showVaultTab || accounts.isEmpty()) return@LaunchedEffect
     while (true) {
       delay(1000L)
       nowMs = System.currentTimeMillis()
     }
   }
 
-  Column(
-    modifier =
-      modifier
-        .fillMaxSize()
-        .background(DeepSpaceBg)
-        .padding(horizontal = 12.dp, vertical = 8.dp),
-    verticalArrangement = Arrangement.spacedBy(10.dp),
+  val reversedAccounts = remember(accounts) { accounts.asReversed() }
+
+  Box(
+    modifier = modifier.fillMaxSize().background(DeepSpaceBg),
+    contentAlignment = Alignment.TopCenter,
   ) {
-    // Sub-switch: Vault vs Live Logs
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    Column(
+      modifier =
+        Modifier
+          .widthIn(max = 840.dp)
+          .fillMaxSize()
+          .padding(horizontal = 12.dp, vertical = 8.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-      SubSegmentButton(
-        label = "Saved Vault (${accounts.size})",
-        selected = showVaultTab,
-        onClick = { showVaultTab = true },
-        modifier = Modifier.weight(1f).testTag("segment_vault"),
-      )
-      SubSegmentButton(
-        label = "Live Logs (${logs.size})",
-        selected = !showVaultTab,
-        onClick = { showVaultTab = false },
-        modifier = Modifier.weight(1f).testTag("segment_logs"),
-      )
-    }
-
-    if (showVaultTab) {
-      // Export + Share + Clear Toolbar
+      // Apple-style Glass Segmented Switch: Vault vs Live Logs
       Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        Button(
-          onClick = onExportXlsx,
-          enabled = accounts.isNotEmpty(),
-          colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent),
-          contentPadding = PaddingValues(0.dp),
-          shape = RoundedCornerShape(10.dp),
-          modifier =
-            Modifier
-              .weight(1f)
-              .height(48.dp)
-              .background(
-                brush =
-                  if (accounts.isNotEmpty()) {
-                    Brush.horizontalGradient(listOf(NeonPurple, ElectricBlue))
-                  } else {
-                    Brush.horizontalGradient(listOf(DeepSpaceCard, DeepSpaceCard))
-                  },
-                shape = RoundedCornerShape(10.dp),
-              )
-              .testTag("download_xlsx_button"),
-        ) {
-          Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-          Spacer(modifier = Modifier.width(6.dp))
-          Text(
-            text = stringResource(R.string.download_xlsx_btn),
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-          )
-        }
-
-        OutlinedButton(
-          onClick = onShareXlsx,
-          enabled = accounts.isNotEmpty(),
-          shape = RoundedCornerShape(10.dp),
-          modifier = Modifier.height(48.dp).testTag("share_xlsx_button"),
-        ) {
-          Icon(Icons.Default.Share, contentDescription = "Share Excel", modifier = Modifier.size(18.dp))
-        }
-
-        OutlinedButton(
-          onClick = { confirmClearDialog = true },
-          enabled = accounts.isNotEmpty(),
-          shape = RoundedCornerShape(10.dp),
-          modifier = Modifier.height(48.dp).testTag("clear_vault_button"),
-        ) {
-          Icon(
-            Icons.Default.DeleteOutline,
-            contentDescription = stringResource(R.string.clear_vault_btn),
-            tint = if (accounts.isNotEmpty()) NeonRed else TextMuted,
-            modifier = Modifier.size(18.dp),
-          )
-        }
-      }
-
-      if (accounts.isEmpty()) {
-        Box(
-          modifier =
-            Modifier
-              .fillMaxSize()
-              .clip(RoundedCornerShape(14.dp))
-              .background(DeepSpaceCard)
-              .border(1.dp, DeepSpaceCardBorder, RoundedCornerShape(14.dp))
-              .padding(24.dp),
-          contentAlignment = Alignment.Center,
-        ) {
-          Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-              text = stringResource(R.string.vault_empty_title),
-              style = MaterialTheme.typography.titleMedium,
-              color = TextPrimary,
+        modifier =
+          Modifier
+            .fillMaxWidth()
+            .appleGlassSurface(
+              shape = RoundedCornerShape(14.dp),
+              tier = profile.tier,
+              tintColor = DeepSpaceCard,
+              borderColor = GlassBorder,
             )
-            Text(
-              text = stringResource(R.string.vault_empty_desc),
-              style = MaterialTheme.typography.bodySmall,
-              color = TextSecondary,
-            )
-          }
-        }
-      } else {
-        LazyColumn(
-          modifier = Modifier.fillMaxSize().testTag("vault_accounts_list"),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          items(accounts.reversed(), key = { "${it.phone}_${it.twoFaKey}_${it.createdAt}" }) { acc ->
-            VaultAccountCard(
-              account = acc,
-              nowMs = nowMs,
-              onCopy = { label, value ->
-                if (value.isNotBlank()) {
-                  val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                  cm.setPrimaryClip(ClipData.newPlainText(label, value))
-                  Toast.makeText(context, "$label copied", Toast.LENGTH_SHORT).show()
-                }
-              },
-            )
-          }
-        }
-      }
-    } else {
-      // Live Logs Filter Row
-      Row(
-        modifier = Modifier.fillMaxWidth(),
+            .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
       ) {
-        val filters = listOf(-1 to "All", 0 to "T1", 1 to "T2", 2 to "T3", 3 to "T4")
-        filters.forEach { (slot, label) ->
-          val active = logFilterSlot == slot
-          Box(
+        SubSegmentButton(
+          label = "Saved Vault (${accounts.size})",
+          selected = showVaultTab,
+          onClick = { showVaultTab = true },
+          modifier = Modifier.weight(1f).testTag("segment_vault"),
+        )
+        SubSegmentButton(
+          label = "Live Logs (${logs.size})",
+          selected = !showVaultTab,
+          onClick = { showVaultTab = false },
+          modifier = Modifier.weight(1f).testTag("segment_logs"),
+        )
+      }
+
+      if (showVaultTab) {
+        // Export + Share + Clear Toolbar
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Button(
+            onClick = onExportXlsx,
+            enabled = accounts.isNotEmpty(),
+            colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent),
+            contentPadding = PaddingValues(0.dp),
+            shape = RoundedCornerShape(12.dp),
             modifier =
               Modifier
                 .weight(1f)
-                .heightIn(min = 38.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(if (active) NeonPurple.copy(alpha = 0.25f) else DeepSpaceCard)
-                .border(1.dp, if (active) NeonPurple else DeepSpaceCardBorder, RoundedCornerShape(8.dp))
-                .clickable { logFilterSlot = slot }
-                .padding(vertical = 6.dp)
-                .testTag("log_filter_$label"),
-            contentAlignment = Alignment.Center,
+                .height(48.dp)
+                .background(
+                  brush =
+                    if (accounts.isNotEmpty()) {
+                      Brush.horizontalGradient(listOf(NeonPurple, NeonOrange))
+                    } else {
+                      Brush.horizontalGradient(listOf(DeepSpaceCard, DeepSpaceCard))
+                    },
+                  shape = RoundedCornerShape(12.dp),
+                )
+                .testTag("download_xlsx_button"),
           ) {
+            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
             Text(
-              text = label,
+              text = stringResource(R.string.download_xlsx_btn),
               style = MaterialTheme.typography.labelMedium,
-              color = if (active) TextPrimary else TextSecondary,
+              fontWeight = FontWeight.Bold,
+              maxLines = 1,
+            )
+          }
+
+          OutlinedButton(
+            onClick = onShareXlsx,
+            enabled = accounts.isNotEmpty(),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.height(48.dp).testTag("share_xlsx_button"),
+          ) {
+            Icon(Icons.Default.Share, contentDescription = "Share Excel", modifier = Modifier.size(18.dp))
+          }
+
+          OutlinedButton(
+            onClick = { confirmClearDialog = true },
+            enabled = accounts.isNotEmpty(),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.height(48.dp).testTag("clear_vault_button"),
+          ) {
+            Icon(
+              Icons.Default.DeleteOutline,
+              contentDescription = stringResource(R.string.clear_vault_btn),
+              tint = if (accounts.isNotEmpty()) NeonRed else TextMuted,
+              modifier = Modifier.size(18.dp),
             )
           }
         }
-      }
 
-      val filteredLogs =
-        remember(logs, logFilterSlot) {
-          val base = if (logFilterSlot < 0) logs else logs.filter { it.tabIndex == logFilterSlot }
-          base.asReversed()
-        }
-
-      if (filteredLogs.isEmpty()) {
-        Box(
-          modifier =
-            Modifier
-              .fillMaxSize()
-              .clip(RoundedCornerShape(14.dp))
-              .background(DeepSpaceCard)
-              .border(1.dp, DeepSpaceCardBorder, RoundedCornerShape(14.dp)),
-          contentAlignment = Alignment.Center,
-        ) {
-          Text(
-            text = "No logs recorded yet",
-            style = MaterialTheme.typography.bodyMedium,
-            color = TextMuted,
-          )
-        }
-      } else {
-        LazyColumn(
-          modifier =
-            Modifier
-              .fillMaxSize()
-              .clip(RoundedCornerShape(12.dp))
-              .background(DeepSpaceCard)
-              .border(1.dp, DeepSpaceCardBorder, RoundedCornerShape(12.dp))
-              .padding(8.dp)
-              .testTag("live_logs_list"),
-          verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-          items(filteredLogs, key = { it.id }) { line ->
-            Row(
-              modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-              horizontalArrangement = Arrangement.spacedBy(6.dp),
+        if (accounts.isEmpty()) {
+          Box(
+            modifier =
+              Modifier
+                .fillMaxSize()
+                .appleGlassSurface(
+                  shape = RoundedCornerShape(18.dp),
+                  tier = profile.tier,
+                  tintColor = DeepSpaceCard,
+                  borderColor = GlassBorder,
+                )
+                .padding(24.dp),
+            contentAlignment = Alignment.Center,
+          ) {
+            Column(
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
               Text(
-                text = "[${line.timestamp}] T${line.tabIndex + 1}",
-                style = MaterialTheme.typography.labelSmall,
-                color = SolarOrange,
-              )
-              Text(
-                text = line.message,
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFont),
+                text = stringResource(R.string.vault_empty_title),
+                style = MaterialTheme.typography.titleMedium,
                 color = TextPrimary,
               )
+              Text(
+                text = stringResource(R.string.vault_empty_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+              )
+            }
+          }
+        } else {
+          val timeStep = nowMs / 30_000L
+          val secsLeft = TotpCodeGenerator.secondsRemaining(nowMs)
+
+          LazyColumn(
+            modifier = Modifier.fillMaxSize().testTag("vault_accounts_list"),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            items(reversedAccounts, key = { "${it.phone}_${it.twoFaKey}_${it.createdAt}" }) { acc ->
+              VaultAccountCard(
+                account = acc,
+                timeStep = timeStep,
+                secsLeft = secsLeft,
+                onCopy = { label, value ->
+                  if (value.isNotBlank()) {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText(label, value))
+                    Toast.makeText(context, "$label copied", Toast.LENGTH_SHORT).show()
+                  }
+                },
+              )
+            }
+          }
+        }
+      } else {
+        // Live Logs Filter Row
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          val filters = listOf(-1 to "All", 0 to "T1", 1 to "T2", 2 to "T3", 3 to "T4")
+          filters.forEach { (slot, label) ->
+            val active = logFilterSlot == slot
+            Box(
+              modifier =
+                Modifier
+                  .weight(1f)
+                  .heightIn(min = 38.dp)
+                  .clip(RoundedCornerShape(10.dp))
+                  .background(
+                    if (active) NeonPurple.copy(alpha = 0.25f) else DeepSpaceCard
+                  )
+                  .border(
+                    width = 1.dp,
+                    color = if (active) NeonCyan.copy(alpha = 0.7f) else GlassBorder,
+                    shape = RoundedCornerShape(10.dp),
+                  )
+                  .pressableScale(pressedScale = 0.96f) { logFilterSlot = slot }
+                  .padding(vertical = 6.dp)
+                  .testTag("log_filter_$label"),
+              contentAlignment = Alignment.Center,
+            ) {
+              Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (active) TextPrimary else TextSecondary,
+              )
+            }
+          }
+        }
+
+        val filteredLogs =
+          remember(logs, logFilterSlot) {
+            val base = if (logFilterSlot < 0) logs else logs.filter { it.tabIndex == logFilterSlot }
+            base.asReversed()
+          }
+
+        if (filteredLogs.isEmpty()) {
+          Box(
+            modifier =
+              Modifier
+                .fillMaxSize()
+                .appleGlassSurface(
+                  shape = RoundedCornerShape(16.dp),
+                  tier = profile.tier,
+                  tintColor = DeepSpaceCard,
+                  borderColor = GlassBorder,
+                ),
+            contentAlignment = Alignment.Center,
+          ) {
+            Text(
+              text = "No logs recorded yet",
+              style = MaterialTheme.typography.bodyMedium,
+              color = TextMuted,
+            )
+          }
+        } else {
+          LazyColumn(
+            modifier =
+              Modifier
+                .fillMaxSize()
+                .appleGlassSurface(
+                  shape = RoundedCornerShape(16.dp),
+                  tier = profile.tier,
+                  tintColor = DeepSpaceCard,
+                  borderColor = GlassBorder,
+                )
+                .padding(10.dp)
+                .testTag("live_logs_list"),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+          ) {
+            items(filteredLogs, key = { it.id }) { line ->
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                Text(
+                  text = "[${line.timestamp}] T${line.tabIndex + 1}",
+                  style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
+                  color = NeonOrange,
+                )
+                Text(
+                  text = line.message,
+                  style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFont),
+                  color = TextPrimary,
+                )
+              }
             }
           }
         }
@@ -327,7 +371,12 @@ fun VaultLogsScreen(
       onDismissRequest = { confirmClearDialog = false },
       containerColor = DeepSpaceCard,
       title = { Text("Clear Saved Vault?", color = TextPrimary) },
-      text = { Text("This deletes all saved Meta account credentials from local storage.", color = TextSecondary) },
+      text = {
+        Text(
+          "This deletes all saved Meta account credentials from local storage.",
+          color = TextSecondary,
+        )
+      },
       confirmButton = {
         TextButton(
           onClick = {
@@ -350,11 +399,15 @@ fun VaultLogsScreen(
 @Composable
 private fun VaultAccountCard(
   account: VaultAccount,
-  nowMs: Long,
+  timeStep: Long,
+  secsLeft: Int,
   onCopy: (String, String) -> Unit,
 ) {
-  val code = TotpCodeGenerator.generateCode(account.twoFaKey, nowMs)
-  val secsLeft = TotpCodeGenerator.secondsRemaining(nowMs)
+  val profile = LocalPerformanceProfile.current
+  // Recompute HMAC-SHA1 only when the 30s TOTP window changes
+  val code = remember(account.twoFaKey, timeStep) {
+    TotpCodeGenerator.generateCode(account.twoFaKey, timeStep * 30_000L)
+  }
   var copiedField by remember { mutableStateOf<String?>(null) }
 
   LaunchedEffect(copiedField) {
@@ -368,9 +421,12 @@ private fun VaultAccountCard(
     modifier =
       Modifier
         .fillMaxWidth()
-        .clip(RoundedCornerShape(12.dp))
-        .background(DeepSpaceCard)
-        .border(1.dp, DeepSpaceCardBorder, RoundedCornerShape(12.dp))
+        .appleGlassSurface(
+          shape = RoundedCornerShape(16.dp),
+          tier = profile.tier,
+          tintColor = DeepSpaceCard,
+          borderColor = GlassBorder,
+        )
         .padding(12.dp),
     verticalArrangement = Arrangement.spacedBy(4.dp),
   ) {
@@ -383,7 +439,7 @@ private fun VaultAccountCard(
         modifier =
           Modifier
             .weight(1f)
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(8.dp))
             .clickable(enabled = account.phone.isNotBlank()) {
               copiedField = "phone"
               onCopy("Number", account.phone)
@@ -434,15 +490,15 @@ private fun VaultAccountCard(
           )
         }
 
-        // Live TOTP Badge
+        // Live TOTP Pill
         Row(
           verticalAlignment = Alignment.CenterVertically,
           modifier =
             Modifier
-              .clip(RoundedCornerShape(8.dp))
+              .clip(RoundedCornerShape(10.dp))
               .background(NeonCyan.copy(alpha = 0.14f))
-              .border(1.dp, NeonCyan.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
-              .clickable {
+              .border(1.dp, NeonCyan.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+              .pressableScale(pressedScale = 0.95f) {
                 copiedField = "totp"
                 onCopy("TOTP", code)
               }
@@ -451,7 +507,7 @@ private fun VaultAccountCard(
         ) {
           Text(
             text = "$code (${secsLeft}s)",
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFont),
             color = if (copiedField == "totp") NeonGreen else NeonCyan,
             fontWeight = FontWeight.Bold,
           )
@@ -466,14 +522,14 @@ private fun VaultAccountCard(
     ) {
       Text(
         text = "2FA: ${account.twoFaKey}",
-        style = MaterialTheme.typography.labelSmall,
+        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
         color = NeonGreen,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
         modifier =
           Modifier
             .weight(1f)
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(8.dp))
             .clickable(enabled = account.twoFaKey.isNotBlank()) {
               copiedField = "2fa"
               onCopy("2FA Key", account.twoFaKey)
@@ -511,17 +567,25 @@ private fun SubSegmentButton(
   Box(
     modifier =
       modifier
-        .heightIn(min = 44.dp)
-        .clip(RoundedCornerShape(10.dp))
+        .heightIn(min = 42.dp)
+        .clip(RoundedCornerShape(11.dp))
         .background(
           if (selected) {
-            Brush.horizontalGradient(listOf(NeonPurple.copy(alpha = 0.35f), ElectricBlue.copy(alpha = 0.3f)))
+            Brush.horizontalGradient(
+              listOf(NeonPurple.copy(alpha = 0.36f), NeonCyan.copy(alpha = 0.24f))
+            )
           } else {
-            Brush.horizontalGradient(listOf(DeepSpaceCard, DeepSpaceCard))
+            Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
           }
         )
-        .border(1.dp, if (selected) NeonPurple else DeepSpaceCardBorder, RoundedCornerShape(10.dp))
-        .clickable(onClick = onClick)
+        .then(
+          if (selected) {
+            Modifier.border(1.dp, NeonPurple.copy(alpha = 0.7f), RoundedCornerShape(11.dp))
+          } else {
+            Modifier
+          }
+        )
+        .pressableScale(pressedScale = 0.96f, onClick = onClick)
         .padding(horizontal = 12.dp, vertical = 8.dp),
     contentAlignment = Alignment.Center,
   ) {

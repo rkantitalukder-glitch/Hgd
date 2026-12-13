@@ -26,6 +26,8 @@ import com.example.model.LogLine
 import com.example.model.MainNavTab
 import com.example.model.TabSlotState
 import com.example.model.VaultAccount
+import com.example.performance.AdaptivePerformanceManager
+import com.example.performance.PerformanceProfile
 import com.example.security.DeviceIdentityProvider
 import com.example.security.GateUiState
 import com.example.security.LicenseGateRepository
@@ -47,6 +49,8 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
 
   val vaultRepo = VaultRepository(application)
   val extensionManager = ExtensionManager(application)
+  private val performanceManager = AdaptivePerformanceManager(application)
+  val performanceProfile: StateFlow<PerformanceProfile> = performanceManager.profile
 
   private val identityProvider = DeviceIdentityProvider(application)
   private var licenseRepo =
@@ -69,6 +73,7 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
       vaultRepo = vaultRepo,
       extensionManager = extensionManager,
       isAccessUnlocked = { _gateUiState.value is GateUiState.Unlocked },
+      performanceProfileProvider = { performanceManager.profile.value },
     )
 
   val tabStates: StateFlow<List<TabSlotState>> = tabBridge.tabStates
@@ -121,6 +126,7 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
   }
 
   fun onAppResumed() {
+    performanceManager.restoreBaselineIfHealthy(getApplication())
     val unlocked = _gateUiState.value is GateUiState.Unlocked
     verifyAccessAndUpdate(forceUiChecking = !unlocked && _gateUiState.value !is GateUiState.ForceUpdate)
   }
@@ -449,6 +455,7 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
   }
 
   fun onTrimMemory(level: Int) {
+    performanceManager.onTrimMemory(level)
     if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
       activePopupRef?.get()?.second?.let { runCatching { it.clearCache(false) } }
     }
@@ -458,6 +465,15 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
 
   override fun onCleared() {
     super.onCleared()
+    expiryWatcherJob?.cancel()
+    expiryWatcherJob = null
+    activePopupRef?.get()?.second?.let { wv ->
+      runCatching {
+        wv.stopLoading()
+        wv.destroy()
+      }
+    }
+    activePopupRef = null
     tabBridge.destroyAll()
     extensionManager.destroyAll()
   }

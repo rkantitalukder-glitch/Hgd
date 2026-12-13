@@ -560,6 +560,7 @@ class MetaAutoProTest {
     composeRule.onNodeWithTag("start_automation_button").assertIsDisplayed()
 
     for (i in 1..4) {
+      composeRule.onNodeWithTag("status_badge_t$i").assertIsDisplayed()
       composeRule.onNodeWithTag("tab_cell_t$i").assertIsDisplayed()
       composeRule.onNodeWithTag("tab_run_t$i").assertIsDisplayed()
       composeRule.onNodeWithTag("tab_wipe_t$i").assertIsDisplayed()
@@ -591,6 +592,36 @@ class MetaAutoProTest {
     }
     composeRule.onNodeWithTag("join_telegram_button").assertIsDisplayed()
     composeRule.onNodeWithTag("check_update_again_button").assertIsDisplayed()
+  }
+
+  @Test
+  fun `adaptive performance manager classifies devices and throttles under critical trim`() {
+    assertEquals(
+      com.example.performance.PerformanceTier.LOW_END,
+      com.example.performance.AdaptivePerformanceManager.classifyDevice(2048L, 4, false),
+    )
+    assertEquals(
+      com.example.performance.PerformanceTier.LOW_END,
+      com.example.performance.AdaptivePerformanceManager.classifyDevice(4096L, 8, true),
+    )
+    assertEquals(
+      com.example.performance.PerformanceTier.MID_RANGE,
+      com.example.performance.AdaptivePerformanceManager.classifyDevice(4096L, 8, false),
+    )
+    assertEquals(
+      com.example.performance.PerformanceTier.HIGH_END,
+      com.example.performance.AdaptivePerformanceManager.classifyDevice(8192L, 8, false),
+    )
+
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val perf = com.example.performance.AdaptivePerformanceManager(context)
+    perf.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+    val throttled = perf.profile.value
+    assertEquals(com.example.performance.PerformanceTier.LOW_END, throttled.tier)
+    assertFalse(throttled.enableGlassBlur)
+    assertFalse(throttled.enableNeonGlow)
+    assertFalse(throttled.enableAmbientOrbs)
+    assertFalse(throttled.enableSpringMotion)
   }
 
   private fun buildTestZip(entries: Map<String, ByteArray>): ByteArray {

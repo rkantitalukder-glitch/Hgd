@@ -61,8 +61,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.security.ForceUpdateInfo
 import com.example.security.RuntimeEndpointAssembler
+import com.example.ui.theme.DeepSpaceBg
+import com.example.ui.theme.DeepSpaceCard
+import com.example.ui.theme.DeepSpaceSurface
 import com.example.ui.theme.InterFont
+import com.example.ui.theme.LocalPerformanceProfile
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.NeonOrange
+import com.example.ui.theme.NeonPurple
 import com.example.ui.theme.SpaceGroteskFont
+import com.example.ui.theme.pressableScale
 
 @Composable
 fun ForceUpdateScreen(
@@ -75,41 +83,50 @@ fun ForceUpdateScreen(
   BackHandler(enabled = true) {}
 
   val context = LocalContext.current
-  val infiniteTransition = rememberInfiniteTransition(label = "update_orbit")
-  val orbitAngle by
-    infiniteTransition.animateFloat(
-      initialValue = 0f,
-      targetValue = 360f,
-      animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing)),
-      label = "update_spin",
-    )
+  val profile = LocalPerformanceProfile.current
+  val orbitAngle =
+    if (profile.enableNeonGlow) {
+      val infiniteTransition = rememberInfiniteTransition(label = "update_orbit")
+      val anim by
+        infiniteTransition.animateFloat(
+          initialValue = 0f,
+          targetValue = 360f,
+          animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing)),
+          label = "update_spin",
+        )
+      anim
+    } else {
+      30f
+    }
 
-  val bgColor = Color(0xFF080B16)
-  val cyan = Color(0xFF65E6F2)
-  val violet = Color(0xFF9B78FF)
-  val amber = Color(0xFFFFCA78)
+  val bgColor = DeepSpaceBg
+  val cyan = NeonCyan
+  val violet = NeonPurple
+  val amber = NeonOrange
 
   Box(
     modifier = modifier.fillMaxSize().background(bgColor),
     contentAlignment = Alignment.TopCenter,
   ) {
-    Canvas(modifier = Modifier.fillMaxSize()) {
-      drawCircle(
-        brush =
-          Brush.radialGradient(
-            colors = listOf(Color(0x2B4767FF), Color.Transparent),
-            center = Offset(size.width * 0.2f, size.height * 0.1f),
-            radius = size.width * 0.7f,
-          )
-      )
-      drawCircle(
-        brush =
-          Brush.radialGradient(
-            colors = listOf(Color(0x286844D2), Color.Transparent),
-            center = Offset(size.width * 0.85f, size.height * 0.35f),
-            radius = size.width * 0.65f,
-          )
-      )
+    if (profile.enableAmbientOrbs) {
+      Canvas(modifier = Modifier.fillMaxSize()) {
+        drawCircle(
+          brush =
+            Brush.radialGradient(
+              colors = listOf(NeonPurple.copy(alpha = 0.16f), Color.Transparent),
+              center = Offset(size.width * 0.2f, size.height * 0.1f),
+              radius = size.width * 0.7f,
+            )
+        )
+        drawCircle(
+          brush =
+            Brush.radialGradient(
+              colors = listOf(NeonCyan.copy(alpha = 0.10f), Color.Transparent),
+              center = Offset(size.width * 0.85f, size.height * 0.35f),
+              radius = size.width * 0.65f,
+            )
+        )
+      }
     }
 
     Column(
@@ -255,8 +272,8 @@ fun ForceUpdateScreen(
           Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(24.dp))
-            .background(Brush.linearGradient(listOf(Color(0xED151E32), Color(0xF20F1525))))
-            .border(1.dp, Color(0x28839CFF), RoundedCornerShape(24.dp))
+            .background(Brush.linearGradient(listOf(DeepSpaceCard, DeepSpaceSurface)))
+            .border(1.dp, Color(0x24FFFFFF), RoundedCornerShape(24.dp))
             .padding(20.dp),
       ) {
         Text(
@@ -294,9 +311,9 @@ fun ForceUpdateScreen(
             .fillMaxWidth()
             .height(54.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(Brush.linearGradient(listOf(Color(0xFF526FFF), Color(0xFF7864F4), Color(0xFF9A68EF))))
-            .border(1.dp, Color(0x55C0CAFF), RoundedCornerShape(16.dp))
-            .clickable {
+            .background(Brush.linearGradient(listOf(NeonPurple, NeonOrange)))
+            .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(16.dp))
+            .pressableScale(pressedScale = 0.98f) {
               runCatching {
                 val parsed = Uri.parse(targetTelegramUrl)
                 val safeUri =

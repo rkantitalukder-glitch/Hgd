@@ -64,7 +64,9 @@ class VaultRepository(private val context: Context) {
   }
 
   private fun loadInitialSync() {
-    if (vaultJsonFile.exists()) {
+    val hasVaultFile = vaultJsonFile.exists()
+    val isSmallVault = hasVaultFile && vaultJsonFile.length() <= 64 * 1024L
+    if (isSmallVault) {
       runCatching {
         val raw = vaultJsonFile.readText(Charsets.UTF_8)
         val parsed = parseAccountsJson(raw)
@@ -76,6 +78,19 @@ class VaultRepository(private val context: Context) {
       }
     }
     scope.launch {
+      if (hasVaultFile && !isSmallVault) {
+        runCatching {
+          val raw = vaultJsonFile.readText(Charsets.UTF_8)
+          val parsed = parseAccountsJson(raw)
+          synchronized(lock) {
+            if (!sharedStore.containsKey("savedAccounts")) {
+              sharedStore["savedAccounts"] = raw
+              sharedStore["savedCredentials"] = raw
+              _accounts.value = parsed
+            }
+          }
+        }
+      }
       runCatching {
         val prefs = context.metaAutoDataStore.data.first()
         val pw = prefs[passwordKey].orEmpty()

@@ -72,8 +72,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.security.GateUiState
 import com.example.security.LockReason
+import com.example.ui.theme.DeepSpaceBg
+import com.example.ui.theme.DeepSpaceCard
+import com.example.ui.theme.DeepSpaceSurface
 import com.example.ui.theme.InterFont
+import com.example.ui.theme.LocalPerformanceProfile
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.NeonOrange
+import com.example.ui.theme.NeonPurple
 import com.example.ui.theme.SpaceGroteskFont
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.pressableScale
 import kotlinx.coroutines.delay
 
 @Composable
@@ -99,69 +109,85 @@ fun LicenseLockScreen(
     }
   }
 
-  val infiniteTransition = rememberInfiniteTransition(label = "lock_orbit")
-  val outerAngle by
-    infiniteTransition.animateFloat(
-      initialValue = 0f,
-      targetValue = 360f,
-      animationSpec = infiniteRepeatable(tween(8000, easing = LinearEasing)),
-      label = "outer_spin",
-    )
-  val innerAngle by
-    infiniteTransition.animateFloat(
-      initialValue = 360f,
-      targetValue = 0f,
-      animationSpec = infiniteRepeatable(tween(18000, easing = LinearEasing)),
-      label = "inner_spin",
-    )
-  val pulseAlpha by
-    infiniteTransition.animateFloat(
-      initialValue = 0.28f,
-      targetValue = 1f,
-      animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
-      label = "pulse",
-    )
+  val profile = LocalPerformanceProfile.current
 
-  val bgColor = Color(0xFF080B16)
-  val cyan = Color(0xFF65E6F2)
-  val violet = Color(0xFF9B78FF)
+  val outerAngle: Float
+  val innerAngle: Float
+  val pulseAlpha: Float
+  if (profile.enableNeonGlow) {
+    val infiniteTransition = rememberInfiniteTransition(label = "lock_orbit")
+    val o by
+      infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(8000, easing = LinearEasing)),
+        label = "outer_spin",
+      )
+    val i by
+      infiniteTransition.animateFloat(
+        initialValue = 360f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(tween(18000, easing = LinearEasing)),
+        label = "inner_spin",
+      )
+    val p by
+      infiniteTransition.animateFloat(
+        initialValue = 0.28f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+        label = "pulse",
+      )
+    outerAngle = o
+    innerAngle = i
+    pulseAlpha = p
+  } else {
+    outerAngle = 25f
+    innerAngle = 0f
+    pulseAlpha = 0.9f
+  }
+
+  val bgColor = DeepSpaceBg
+  val cyan = NeonCyan
+  val violet = NeonPurple
   val green = Color(0xFF54E0B0)
-  val amber = Color(0xFFFFCA78)
-  val muted = Color(0xFF8994B2)
+  val amber = NeonOrange
+  val muted = TextMuted
 
   Box(
     modifier = modifier.fillMaxSize().background(bgColor),
     contentAlignment = Alignment.TopCenter,
   ) {
-    // Background radial atmosphere + subtle 34dp technical grid matching HTML lock UI
-    Canvas(modifier = Modifier.fillMaxSize()) {
-      drawCircle(
-        brush =
-          Brush.radialGradient(
-            colors = listOf(Color(0x2B4767FF), Color.Transparent),
-            center = Offset(size.width * 0.15f, size.height * 0.08f),
-            radius = size.width * 0.72f,
-          )
-      )
-      drawCircle(
-        brush =
-          Brush.radialGradient(
-            colors = listOf(Color(0x266844D2), Color.Transparent),
-            center = Offset(size.width * 0.92f, size.height * 0.34f),
-            radius = size.width * 0.65f,
-          )
-      )
-      val step = 34.dp.toPx()
-      val gridColor = Color(0x06FFFFFF)
-      var x = 0f
-      while (x < size.width) {
-        drawLine(gridColor, Offset(x, 0f), Offset(x, size.height * 0.88f), strokeWidth = 1f)
-        x += step
-      }
-      var y = 0f
-      while (y < size.height * 0.88f) {
-        drawLine(gridColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
-        y += step
+    if (profile.enableAmbientOrbs) {
+      // Background radial atmosphere + subtle 34dp technical grid on capable devices
+      Canvas(modifier = Modifier.fillMaxSize()) {
+        drawCircle(
+          brush =
+            Brush.radialGradient(
+              colors = listOf(NeonPurple.copy(alpha = 0.16f), Color.Transparent),
+              center = Offset(size.width * 0.15f, size.height * 0.08f),
+              radius = size.width * 0.72f,
+            )
+        )
+        drawCircle(
+          brush =
+            Brush.radialGradient(
+              colors = listOf(NeonCyan.copy(alpha = 0.10f), Color.Transparent),
+              center = Offset(size.width * 0.92f, size.height * 0.34f),
+              radius = size.width * 0.65f,
+            )
+        )
+        val step = 34.dp.toPx()
+        val gridColor = Color(0x06FFFFFF)
+        var x = 0f
+        while (x < size.width) {
+          drawLine(gridColor, Offset(x, 0f), Offset(x, size.height * 0.88f), strokeWidth = 1f)
+          x += step
+        }
+        var y = 0f
+        while (y < size.height * 0.88f) {
+          drawLine(gridColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
+          y += step
+        }
       }
     }
 
@@ -387,8 +413,8 @@ fun LicenseLockScreen(
           Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(25.dp))
-            .background(Brush.linearGradient(listOf(Color(0xED151E32), Color(0xF20F1525))))
-            .border(1.dp, Color(0x1FBECDFF), RoundedCornerShape(25.dp))
+            .background(Brush.linearGradient(listOf(DeepSpaceCard, DeepSpaceSurface)))
+            .border(1.dp, Color(0x24FFFFFF), RoundedCornerShape(25.dp))
             .padding(19.dp),
       ) {
         // 3-step tracker: CONNECTED -> DEVICE READ -> LICENSE
@@ -609,7 +635,7 @@ fun LicenseLockScreen(
 
       Spacer(modifier = Modifier.height(22.dp))
 
-      // Primary Retry / Verify Access CTA (replaces Contact Admin on Key UI)
+      // Primary Retry / Verify Access CTA
       Row(
         modifier =
           Modifier
@@ -619,14 +645,14 @@ fun LicenseLockScreen(
             .background(
               Brush.linearGradient(
                 if (isChecking) {
-                  listOf(Color(0xFF2B3863), Color(0xFF333163))
+                  listOf(DeepSpaceCard, DeepSpaceSurface)
                 } else {
-                  listOf(Color(0xFF526FFF), Color(0xFF7864F4), Color(0xFF9A68EF))
+                  listOf(NeonPurple, NeonOrange)
                 }
               )
             )
-            .border(1.dp, Color(0x55C0CAFF), RoundedCornerShape(16.dp))
-            .clickable(enabled = !isChecking) { onRetryVerify() }
+            .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(16.dp))
+            .pressableScale(enabled = !isChecking, pressedScale = 0.98f) { onRetryVerify() }
             .testTag("verify_access_button"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,

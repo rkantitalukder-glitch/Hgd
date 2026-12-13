@@ -5,6 +5,7 @@
     <string name="account_password_label">Account Password</string>
     <string name="account_password_hint">Enter password (min 6 chars)</string>
     <string name="start_automation">Start Automation</string>
+    <string name="starting_automation">Starting...</string>
     <string name="stop_automation">Stop Automation</string>
     <string name="nav_automation">Browser</string>
     <string name="nav_vault">Vault</string>

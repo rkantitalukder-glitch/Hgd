@@ -28,6 +28,8 @@ import androidx.webkit.WebViewFeature
 import com.example.model.CountryOption
 import com.example.model.LogLine
 import com.example.model.TabSlotState
+import com.example.performance.PerformanceProfile
+import com.example.performance.PerformanceTier
 import com.example.security.RuntimeBundleAssembler
 import com.example.storage.VaultRepository
 import java.io.ByteArrayInputStream
@@ -112,6 +114,9 @@ class TabRuntimeBridge(
   private val vaultRepo: VaultRepository,
   private val extensionManager: ExtensionManager,
   private val isAccessUnlocked: () -> Boolean = { true },
+  private val performanceProfileProvider: () -> PerformanceProfile = {
+    PerformanceProfile.forTier(PerformanceTier.MID_RANGE, 4096L, 8, false)
+  },
 ) {
   companion object {
     const val TAB_COUNT = 4
@@ -210,10 +215,21 @@ class TabRuntimeBridge(
           }
           var bmp: Bitmap? = null
           try {
-            val scale = minOf(1f, minOf(720f / w.toFloat(), 1280f / h.toFloat()))
+            val perf = performanceProfileProvider()
+            val scale =
+              minOf(
+                1f,
+                minOf(
+                  perf.captureMaxWidthPx.toFloat() / w.toFloat(),
+                  perf.captureMaxHeightPx.toFloat() / h.toFloat(),
+                ),
+              )
             val outW = (w * scale).roundToInt().coerceAtLeast(1)
             val outH = (h * scale).roundToInt().coerceAtLeast(1)
-            val created = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+            val cfg =
+              if (perf.tier == PerformanceTier.LOW_END) Bitmap.Config.RGB_565
+              else Bitmap.Config.ARGB_8888
+            val created = Bitmap.createBitmap(outW, outH, cfg)
             bmp = created
             val canvas = android.graphics.Canvas(created)
             if (scale < 1f) {
@@ -275,7 +291,21 @@ class TabRuntimeBridge(
   fun setActiveSlot(slotIndex: Int) {
     if (slotIndex in 0 until TAB_COUNT) {
       activeSlotIndex.set(slotIndex)
+      updateSlotRendererPriority(slotIndex, important = true)
     }
+  }
+
+  private fun updateSlotRendererPriority(slotIndex: Int, important: Boolean) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    val wv = pageWebViews.getOrNull(slotIndex) ?: return
+    val tier = performanceProfileProvider().tier
+    val priority =
+      when {
+        important -> WebView.RENDERER_PRIORITY_BOUND
+        tier == PerformanceTier.LOW_END -> WebView.RENDERER_PRIORITY_WAIVED
+        else -> WebView.RENDERER_PRIORITY_BOUND
+      }
+    runCatching { wv.setRendererPriorityPolicy(priority, !important && tier == PerformanceTier.LOW_END) }
   }
 
   fun getPageContainer(slotIndex: Int): FrameLayout = pageContainers[slotIndex]
@@ -284,11 +314,12 @@ class TabRuntimeBridge(
 
   fun initializeAllSlots() {
     extensionManager.syncBackgroundRunners()
+    val staggerMs = performanceProfileProvider().webViewInitStaggerMs
     for (slot in 0 until TAB_COUNT) {
       if (slot == 0) {
         ensureSlotInitialized(0)
       } else {
-        pageContainers[slot].postDelayed({ ensureSlotInitialized(slot) }, slot * 80L)
+        pageContainers[slot].postDelayed({ ensureSlotInitialized(slot) }, slot * staggerMs)
       }
     }
   }
@@ -406,9 +437,15 @@ class TabRuntimeBridge(
 
     val wv =
       WebView(context).apply {
-        setBackgroundColor(0xFF0A0E17.toInt())
+        setBackgroundColor(0xFF090B10.toInt())
+        val perf = performanceProfileProvider()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-          runCatching { setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, false) }
+          val initialPriority =
+            if (perf.tier == PerformanceTier.LOW_END && slotIndex > 0) WebView.RENDERER_PRIORITY_WAIVED
+            else WebView.RENDERER_PRIORITY_BOUND
+          runCatching {
+            setRendererPriorityPolicy(initialPriority, perf.tier == PerformanceTier.LOW_END && slotIndex > 0)
+          }
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
           getSlotProfile(slotIndex)?.let { prof ->
@@ -427,6 +464,9 @@ class TabRuntimeBridge(
           javaScriptCanOpenWindowsAutomatically = true
           mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
           mediaPlaybackRequiresUserGesture = false
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && perf.tier == PerformanceTier.LOW_END) {
+            offscreenPreRaster = false
+          }
           val baseUa = userAgentString ?: ""
           val cleanUa = baseUa.replace("; wv)", ")").replace(" wv", "")
           userAgentString = cleanUa
@@ -742,6 +782,7 @@ class TabRuntimeBridge(
   fun startTab(slotIndex: Int, password: String, country: CountryOption) {
     ensureSlotInitialized(slotIndex)
     setActiveSlot(slotIndex)
+    updateSlotRendererPriority(slotIndex, important = true)
     pageCrashCounts[slotIndex] = 0
     workerCrashCounts[slotIndex] = 0
     updateSlotState(slotIndex) { it.copy(lastError = null) }
@@ -759,6 +800,7 @@ class TabRuntimeBridge(
   fun stopTab(slotIndex: Int) {
     val payload = JSONObject().apply { put("action", "stop") }
     sendActionToWorker(slotIndex, payload)
+    updateSlotRendererPriority(slotIndex, important = false)
   }
 
   fun setCountryOnWorkers(country: CountryOption) {
@@ -839,13 +881,18 @@ class TabRuntimeBridge(
 
   fun trimMemory(level: Int) {
     if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
-      _logs.update { it.takeLast(100) }
+      val keepLogs = minOf(80, performanceProfileProvider().maxLogLines)
+      _logs.update { it.takeLast(keepLogs) }
       val currentStates = _tabStates.value
       workerContainer.post {
         for (slot in 0 until TAB_COUNT) {
           val isRunning = currentStates.getOrNull(slot)?.isRunning == true
           if (!isRunning) {
-            runCatching { pageWebViews[slot]?.clearCache(false) }
+            runCatching {
+              pageWebViews[slot]?.clearCache(false)
+              pageWebViews[slot]?.clearFormData()
+            }
+            updateSlotRendererPriority(slot, important = false)
           }
         }
       }
@@ -856,6 +903,9 @@ class TabRuntimeBridge(
     val worker = workerWebViews[slotIndex]
     if (worker == null || !workerReadyFlags[slotIndex]) {
       synchronized(pendingWorkerActions[slotIndex]) {
+        if (pendingWorkerActions[slotIndex].size >= 40) {
+          pendingWorkerActions[slotIndex].removeAt(0)
+        }
         pendingWorkerActions[slotIndex].add(payload)
       }
       return
@@ -1113,7 +1163,8 @@ class TabRuntimeBridge(
   private fun appendLog(slotIndex: Int, message: String) {
     val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
     val line = LogLine(logSeq.incrementAndGet(), slotIndex, ts, message)
-    _logs.update { current -> (current + line).takeLast(180) }
+    val cap = performanceProfileProvider().maxLogLines
+    _logs.update { current -> (current + line).takeLast(cap) }
   }
 
   inner class PageScriptBridge {

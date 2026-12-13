@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -53,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -69,16 +71,18 @@ import com.example.R
 import com.example.model.InstalledExtension
 import com.example.ui.theme.DeepSpaceBg
 import com.example.ui.theme.DeepSpaceCard
-import com.example.ui.theme.DeepSpaceCardBorder
 import com.example.ui.theme.DeepSpaceSurface
-import com.example.ui.theme.ElectricBlue
+import com.example.ui.theme.GlassBorder
+import com.example.ui.theme.LocalPerformanceProfile
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonGreen
+import com.example.ui.theme.NeonOrange
 import com.example.ui.theme.NeonPurple
 import com.example.ui.theme.NeonRed
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.appleGlassSurface
 import java.io.File
 import java.util.Locale
 
@@ -96,6 +100,7 @@ fun ExtensionsScreen(
   onBackToBrowser: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val profile = LocalPerformanceProfile.current
   var selectedFilesExtension by remember { mutableStateOf<InstalledExtension?>(null) }
 
   BackHandler(enabled = selectedPopupExtension == null && selectedFilesExtension == null) {
@@ -113,138 +118,151 @@ fun ExtensionsScreen(
 
   val activeCount = extensions.count { it.enabled }
 
-  Column(
-    modifier =
-      modifier
-        .fillMaxSize()
-        .background(DeepSpaceBg)
-        .padding(horizontal = 14.dp, vertical = 10.dp),
-    verticalArrangement = Arrangement.spacedBy(14.dp),
+  Box(
+    modifier = modifier.fillMaxSize().background(DeepSpaceBg),
+    contentAlignment = Alignment.TopCenter,
   ) {
-    // Top Header: Browser Extensions + Active Status Pill
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-      Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-        Text(
-          text = "Browser Extensions",
-          style = MaterialTheme.typography.titleLarge,
-          fontWeight = FontWeight.SemiBold,
-          color = TextPrimary,
-        )
-        Text(
-          text = "Manual .zip / .crx Chrome extension runtime across all 4 WebView tabs",
-          style = MaterialTheme.typography.bodySmall,
-          color = TextSecondary,
-        )
-      }
-
-      Box(
-        modifier =
-          Modifier
-            .clip(RoundedCornerShape(50))
-            .background(NeonGreen.copy(alpha = 0.14f))
-            .border(1.dp, NeonGreen.copy(alpha = 0.45f), RoundedCornerShape(50))
-            .padding(horizontal = 10.dp, vertical = 5.dp)
-            .testTag("extensions_active_badge"),
-      ) {
-        Text(
-          text = "$activeCount Active • 4 Tabs",
-          style = MaterialTheme.typography.labelSmall,
-          color = NeonGreen,
-          fontWeight = FontWeight.SemiBold,
-        )
-      }
-    }
-
-    // Full-width Emerald Add Extension Button
-    Button(
-      onClick = {
-        filePickerLauncher.launch(
-          arrayOf(
-            "application/zip",
-            "application/x-zip-compressed",
-            "application/x-chrome-extension",
-            "application/octet-stream",
-            "*/*",
-          )
-        )
-      },
-      colors = ButtonDefaults.buttonColors(containerColor = NeonGreen),
-      contentPadding = PaddingValues(horizontal = 16.dp),
-      shape = RoundedCornerShape(14.dp),
+    Column(
       modifier =
         Modifier
-          .fillMaxWidth()
-          .height(50.dp)
-          .testTag("add_extension_button"),
+          .widthIn(max = 840.dp)
+          .fillMaxSize()
+          .padding(horizontal = 14.dp, vertical = 10.dp),
+      verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-      Icon(
-        imageVector = Icons.Default.AddCircleOutline,
-        contentDescription = null,
-        tint = Color(0xFF04261B),
-        modifier = Modifier.size(20.dp),
-      )
-      Spacer(modifier = Modifier.width(8.dp))
-      Text(
-        text = stringResource(R.string.add_extension_btn),
-        style = MaterialTheme.typography.titleSmall,
-        color = Color(0xFF04261B),
-        fontWeight = FontWeight.Bold,
-      )
-    }
-
-    if (extensions.isEmpty()) {
-      Box(
-        modifier =
-          Modifier
-            .fillMaxSize()
-            .clip(RoundedCornerShape(16.dp))
-            .background(DeepSpaceCard)
-            .border(1.dp, DeepSpaceCardBorder, RoundedCornerShape(16.dp))
-            .padding(24.dp),
-        contentAlignment = Alignment.Center,
+      // Top Header: Browser Extensions + Active Status Pill
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
       ) {
-        Column(
-          horizontalAlignment = Alignment.CenterHorizontally,
-          verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          Icon(
-            imageVector = Icons.Default.Extension,
-            contentDescription = null,
-            tint = TextMuted,
-            modifier = Modifier.size(40.dp),
-          )
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
           Text(
-            text = "No User Extensions Installed",
-            style = MaterialTheme.typography.titleMedium,
+            text = "Browser Extensions",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
             color = TextPrimary,
           )
           Text(
-            text = "Tap \"Add Extension (.zip / .crx)\" above to load any MV2/MV3 Chrome extension. Content scripts, DNR rules, and popups sync live to all 4 tabs.",
+            text = "Manual .zip / .crx Chrome extension runtime across all 4 WebView tabs",
             style = MaterialTheme.typography.bodySmall,
             color = TextSecondary,
           )
         }
-      }
-    } else {
-      LazyColumn(
-        modifier = Modifier.fillMaxSize().testTag("extensions_list"),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        items(extensions, key = { it.id }) { ext ->
-          ExtensionItemCard(
-            ext = ext,
-            onToggle = { onToggleExtension(ext.id) },
-            onOpenSettings = { onOpenPopup(ext) },
-            onOpenFiles = { selectedFilesExtension = ext },
-            onRemove = {
-              if (selectedFilesExtension?.id == ext.id) selectedFilesExtension = null
-              onRemoveExtension(ext.id)
-            },
+
+        Box(
+          modifier =
+            Modifier
+              .clip(RoundedCornerShape(999.dp))
+              .background(NeonGreen.copy(alpha = 0.14f))
+              .border(1.dp, NeonGreen.copy(alpha = 0.48f), RoundedCornerShape(999.dp))
+              .padding(horizontal = 10.dp, vertical = 5.dp)
+              .testTag("extensions_active_badge"),
+        ) {
+          Text(
+            text = "$activeCount Active • 4 Tabs",
+            style = MaterialTheme.typography.labelSmall,
+            color = NeonGreen,
+            fontWeight = FontWeight.SemiBold,
           )
+        }
+      }
+
+      // Full-width Gradient Add Extension Button
+      Button(
+        onClick = {
+          filePickerLauncher.launch(
+            arrayOf(
+              "application/zip",
+              "application/x-zip-compressed",
+              "application/x-chrome-extension",
+              "application/octet-stream",
+              "*/*",
+            )
+          )
+        },
+        colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent),
+        contentPadding = PaddingValues(0.dp),
+        shape = RoundedCornerShape(14.dp),
+        modifier =
+          Modifier
+            .fillMaxWidth()
+            .height(50.dp)
+            .background(
+              Brush.horizontalGradient(listOf(NeonPurple, NeonOrange)),
+              RoundedCornerShape(14.dp),
+            )
+            .testTag("add_extension_button"),
+      ) {
+        Icon(
+          imageVector = Icons.Default.AddCircleOutline,
+          contentDescription = null,
+          tint = TextPrimary,
+          modifier = Modifier.size(20.dp),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+          text = stringResource(R.string.add_extension_btn),
+          style = MaterialTheme.typography.titleSmall,
+          color = TextPrimary,
+          fontWeight = FontWeight.Bold,
+        )
+      }
+
+      if (extensions.isEmpty()) {
+        Box(
+          modifier =
+            Modifier
+              .fillMaxSize()
+              .appleGlassSurface(
+                shape = RoundedCornerShape(18.dp),
+                tier = profile.tier,
+                tintColor = DeepSpaceCard,
+                borderColor = GlassBorder,
+              )
+              .padding(24.dp),
+          contentAlignment = Alignment.Center,
+        ) {
+          Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Default.Extension,
+              contentDescription = null,
+              tint = TextMuted,
+              modifier = Modifier.size(40.dp),
+            )
+            Text(
+              text = "No User Extensions Installed",
+              style = MaterialTheme.typography.titleMedium,
+              color = TextPrimary,
+            )
+            Text(
+              text =
+                "Tap \"Add Extension (.zip / .crx)\" above to load any MV2/MV3 Chrome extension. Content scripts, DNR rules, and popups sync live to all 4 tabs.",
+              style = MaterialTheme.typography.bodySmall,
+              color = TextSecondary,
+            )
+          }
+        }
+      } else {
+        LazyColumn(
+          modifier = Modifier.fillMaxSize().testTag("extensions_list"),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          items(extensions, key = { it.id }) { ext ->
+            ExtensionItemCard(
+              ext = ext,
+              onToggle = { onToggleExtension(ext.id) },
+              onOpenSettings = { onOpenPopup(ext) },
+              onOpenFiles = { selectedFilesExtension = ext },
+              onRemove = {
+                if (selectedFilesExtension?.id == ext.id) selectedFilesExtension = null
+                onRemoveExtension(ext.id)
+              },
+            )
+          }
         }
       }
     }
@@ -275,6 +293,7 @@ private fun ExtensionItemCard(
   onOpenFiles: () -> Unit,
   onRemove: () -> Unit,
 ) {
+  val profile = LocalPerformanceProfile.current
   val iconBitmap =
     remember(ext.id, ext.iconPath) {
       ext.iconPath?.let { rel ->
@@ -293,18 +312,18 @@ private fun ExtensionItemCard(
     modifier =
       Modifier
         .fillMaxWidth()
-        .clip(RoundedCornerShape(16.dp))
-        .background(DeepSpaceCard)
-        .border(
-          1.dp,
-          if (ext.enabled) NeonGreen.copy(alpha = 0.45f) else DeepSpaceCardBorder,
-          RoundedCornerShape(16.dp),
+        .appleGlassSurface(
+          shape = RoundedCornerShape(18.dp),
+          tier = profile.tier,
+          tintColor = DeepSpaceCard,
+          borderColor = if (ext.enabled) NeonCyan.copy(alpha = 0.45f) else GlassBorder,
+          elevation = if (ext.enabled && profile.enableNeonGlow) 8.dp else 0.dp,
+          glowColor = NeonCyan,
         )
         .padding(14.dp)
         .testTag("extension_card_${ext.id}"),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    // Top Row: Icon + Title/Version/Desc + Toggle Switch
     Row(
       modifier = Modifier.fillMaxWidth(),
       verticalAlignment = Alignment.CenterVertically,
@@ -316,7 +335,7 @@ private fun ExtensionItemCard(
             .size(48.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(DeepSpaceSurface)
-            .border(1.dp, DeepSpaceCardBorder, RoundedCornerShape(12.dp)),
+            .border(1.dp, GlassBorder, RoundedCornerShape(12.dp)),
         contentAlignment = Alignment.Center,
       ) {
         if (iconBitmap != null) {
@@ -380,7 +399,7 @@ private fun ExtensionItemCard(
         onCheckedChange = { onToggle() },
         colors =
           SwitchDefaults.colors(
-            checkedThumbColor = Color(0xFF06291D),
+            checkedThumbColor = Color(0xFF04261B),
             checkedTrackColor = NeonGreen,
             uncheckedThumbColor = TextSecondary,
             uncheckedTrackColor = DeepSpaceBg,
@@ -389,7 +408,6 @@ private fun ExtensionItemCard(
       )
     }
 
-    // Middle Metadata Chips Row
     Row(
       modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
       horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -399,12 +417,10 @@ private fun ExtensionItemCard(
         modifier =
           Modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(
-              if (ext.enabled) NeonGreen.copy(alpha = 0.14f) else DeepSpaceSurface
-            )
+            .background(if (ext.enabled) NeonGreen.copy(alpha = 0.14f) else DeepSpaceSurface)
             .border(
               1.dp,
-              if (ext.enabled) NeonGreen.copy(alpha = 0.35f) else DeepSpaceCardBorder,
+              if (ext.enabled) NeonGreen.copy(alpha = 0.35f) else GlassBorder,
               RoundedCornerShape(8.dp),
             )
             .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -423,7 +439,6 @@ private fun ExtensionItemCard(
       }
     }
 
-    // Bottom Actions Row: [Settings] [Files] [Delete]
     Row(
       modifier = Modifier.fillMaxWidth(),
       verticalAlignment = Alignment.CenterVertically,
@@ -433,35 +448,23 @@ private fun ExtensionItemCard(
         onClick = onOpenSettings,
         colors =
           ButtonDefaults.buttonColors(
-            containerColor = ElectricBlue.copy(alpha = 0.22f),
-            contentColor = Color(0xFF93C5FD),
+            containerColor = NeonCyan.copy(alpha = 0.18f),
+            contentColor = NeonCyan,
           ),
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(12.dp),
         contentPadding = PaddingValues(horizontal = 12.dp),
-        modifier =
-          Modifier
-            .weight(1f)
-            .height(48.dp)
-            .testTag("extension_settings_${ext.id}"),
+        modifier = Modifier.weight(1f).height(48.dp).testTag("extension_settings_${ext.id}"),
       ) {
-        Icon(
-          imageVector = Icons.Default.Tune,
-          contentDescription = null,
-          modifier = Modifier.size(18.dp),
-        )
+        Icon(imageVector = Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(modifier = Modifier.width(6.dp))
         Text("Open Popup", style = MaterialTheme.typography.labelLarge)
       }
 
       OutlinedButton(
         onClick = onOpenFiles,
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(12.dp),
         contentPadding = PaddingValues(horizontal = 12.dp),
-        modifier =
-          Modifier
-            .weight(1f)
-            .height(48.dp)
-            .testTag("extension_files_${ext.id}"),
+        modifier = Modifier.weight(1f).height(48.dp).testTag("extension_files_${ext.id}"),
       ) {
         Icon(
           imageVector = Icons.Default.FolderOpen,
@@ -470,7 +473,7 @@ private fun ExtensionItemCard(
           modifier = Modifier.size(18.dp),
         )
         Spacer(modifier = Modifier.width(6.dp))
-        Text("Files", color = Color(0xFFC4B5FD), style = MaterialTheme.typography.labelLarge)
+        Text("Files", color = TextPrimary, style = MaterialTheme.typography.labelLarge)
       }
 
       IconButton(
@@ -495,7 +498,7 @@ private fun MetadataChip(text: String) {
       Modifier
         .clip(RoundedCornerShape(8.dp))
         .background(DeepSpaceSurface)
-        .border(1.dp, DeepSpaceCardBorder, RoundedCornerShape(8.dp))
+        .border(1.dp, GlassBorder, RoundedCornerShape(8.dp))
         .padding(horizontal = 8.dp, vertical = 4.dp),
   ) {
     Text(
@@ -536,9 +539,9 @@ private fun ExtensionPopupDialog(
         Modifier
           .fillMaxWidth(0.92f)
           .heightIn(min = 380.dp, max = 560.dp)
-          .clip(RoundedCornerShape(16.dp))
+          .clip(RoundedCornerShape(18.dp))
           .background(DeepSpaceSurface)
-          .border(1.dp, DeepSpaceCardBorder, RoundedCornerShape(16.dp))
+          .border(1.dp, GlassBorder, RoundedCornerShape(18.dp))
     ) {
       Row(
         modifier =
@@ -586,12 +589,14 @@ private fun ExtensionPopupDialog(
           verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
           Text(
-            text = "No popup HTML page declared in manifest.json. Content scripts and background workers remain active across all 4 tabs.",
+            text =
+              "No popup HTML page declared in manifest.json. Content scripts and background workers remain active across all 4 tabs.",
             style = MaterialTheme.typography.bodySmall,
             color = TextSecondary,
           )
           Text(
-            text = "Content script rules: ${ext.contentScripts.size}\nBackground workers: ${ext.backgroundScripts.size}",
+            text =
+              "Content script rules: ${ext.contentScripts.size}\nBackground workers: ${ext.backgroundScripts.size}",
             style = MaterialTheme.typography.labelMedium,
             color = TextPrimary,
           )
@@ -616,9 +621,9 @@ private fun ExtensionFilesDialog(
         Modifier
           .fillMaxWidth(0.92f)
           .heightIn(min = 260.dp, max = 520.dp)
-          .clip(RoundedCornerShape(16.dp))
+          .clip(RoundedCornerShape(18.dp))
           .background(DeepSpaceSurface)
-          .border(1.dp, DeepSpaceCardBorder, RoundedCornerShape(16.dp))
+          .border(1.dp, GlassBorder, RoundedCornerShape(18.dp))
     ) {
       Row(
         modifier =
@@ -660,7 +665,7 @@ private fun ExtensionFilesDialog(
             modifier =
               Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
+                .clip(RoundedCornerShape(10.dp))
                 .background(DeepSpaceCard)
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
