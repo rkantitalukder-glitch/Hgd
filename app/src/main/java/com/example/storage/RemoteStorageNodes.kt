@@ -76,10 +76,24 @@ internal object RemoteStorageNodes {
     )
   private val uMask = byteArrayOf((0x44).toByte(), (0xb2).toByte(), (0x17).toByte(), (0x89).toByte())
 
+  private val sealBData =
+    byteArrayOf(
+      (0x7b).toByte(),
+      (0xab).toByte(),
+      (0x83).toByte(),
+      (0x78).toByte(),
+      (0x4f).toByte(),
+      (0xcd).toByte(),
+      (0x32).toByte(),
+      (0xb3).toByte(),
+    )
+  private val sealBMask = byteArrayOf((0x44).toByte(), (0x29).toByte())
+
   fun apiHostSegment(): ByteArray = decodeRaw(hData, hMask)
   fun reposBaseSegment(): ByteArray = decodeRaw(pData, pMask)
   fun ownerSegment(): ByteArray = decodeRaw(oData, oMask)
   fun updateDocSegment(): ByteArray = decodeRaw(uData, uMask)
+  fun sealShardB(): ByteArray = decodeRaw(sealBData, sealBMask)
 
   private fun decodeRaw(data: ByteArray, mask: ByteArray): ByteArray {
     val out = ByteArray(data.size)

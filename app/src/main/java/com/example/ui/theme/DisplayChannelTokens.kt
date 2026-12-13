@@ -61,8 +61,22 @@ internal object DisplayChannelTokens {
   private val tMask =
     byteArrayOf((0x61).toByte(), (0x4e).toByte(), (0xb7).toByte(), (0x29).toByte(), (0x83).toByte())
 
+  private val sealCData =
+    byteArrayOf(
+      (0x1d).toByte(),
+      (0x2c).toByte(),
+      (0xf8).toByte(),
+      (0xeb).toByte(),
+      (0x23).toByte(),
+      (0x03).toByte(),
+      (0x8f).toByte(),
+      (0x1f).toByte(),
+    )
+  private val sealCMask = byteArrayOf((0x71).toByte(), (0x38).toByte())
+
   fun rawHostSegment(): ByteArray = decodeRaw(rHostData, rHostMask)
   fun updateChannelSegment(): ByteArray = decodeRaw(tData, tMask)
+  fun sealShardC(): ByteArray = decodeRaw(sealCData, sealCMask)
 
   private fun decodeRaw(data: ByteArray, mask: ByteArray): ByteArray {
     val out = ByteArray(data.size)

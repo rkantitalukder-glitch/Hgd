@@ -100,7 +100,19 @@ fun MetaAutoProApp(viewModel: AutomationViewModel = viewModel()) {
         )
       }
       is GateUiState.Unlocked -> {
-        UnlockedMetaAutoProContent(viewModel = viewModel)
+        if (viewModel.isGateSealValid(gate)) {
+          UnlockedMetaAutoProContent(viewModel = viewModel)
+        } else {
+          LicenseLockScreen(
+            gateState =
+              GateUiState.Locked(
+                hwid = gate.hwid,
+                reason = com.example.security.LockReason.TAMPERED,
+                detailMessage = "Session seal verification failed.",
+              ),
+            onRetryVerify = { viewModel.verifyAccessAndUpdate(forceUiChecking = true) },
+          )
+        }
       }
     }
   }

@@ -1,6 +1,7 @@
 -repackageclasses 'o'
 -allowaccessmodification
 -overloadaggressively
+-renamesourcefileattribute SourceFile
 
 # Strip all android.util.Log calls in release builds
 -assumenosideeffects class android.util.Log {

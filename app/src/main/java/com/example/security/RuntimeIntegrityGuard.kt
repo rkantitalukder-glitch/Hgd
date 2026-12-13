@@ -103,6 +103,11 @@ class RuntimeIntegrityGuard(private val context: Context) : IntegrityChecker {
     val xposedClass = tokens[3]
     val xposedToken = tokens[4]
     val lsposedToken = tokens[5]
+    val tracerPidToken = tokens[6]
+    val gumLoopToken = tokens[7]
+    val poolFridaToken = tokens[8]
+    val linjectorToken = tokens[9]
+    val substrateToken = tokens[10]
 
     // 1. Check Xposed class loading & stack frames
     val xposedLoaded = runCatching { Class.forName(xposedClass) }.isSuccess
@@ -111,11 +116,34 @@ class RuntimeIntegrityGuard(private val context: Context) : IntegrityChecker {
     val stackHit =
       Throwable().stackTrace.any { frame ->
         val cls = frame.className.lowercase(Locale.US)
-        cls.contains(xposedToken) || cls.contains(lsposedToken)
+        cls.contains(xposedToken) || cls.contains(lsposedToken) || cls.contains(substrateToken)
       }
     if (stackHit) return true
 
-    // 2. Scan /proc/self/maps for Frida / Xposed / LSPosed libraries
+    // 2. Check /proc/self/status for active native ptrace attachment in release builds
+    if (!BuildConfig.DEBUG && hasActiveNativeTracer(tracerPidToken)) {
+      return true
+    }
+
+    // 3. Scan /proc/self/task/*/comm for Frida / Gadget / injector threads
+    val threadHit =
+      runCatching {
+          val taskDir = File("/proc/self/task")
+          val threads = taskDir.listFiles() ?: return@runCatching false
+          threads.any { tidDir ->
+            val commFile = File(tidDir, "comm")
+            if (!commFile.exists() || !commFile.canRead()) return@any false
+            val name = commFile.readText().trim().lowercase(Locale.US)
+            name.contains(gumLoopToken) ||
+              name.contains(poolFridaToken) ||
+              name.contains(linjectorToken) ||
+              name.contains(fridaToken)
+          }
+        }
+        .getOrDefault(false)
+    if (threadHit) return true
+
+    // 4. Scan /proc/self/maps for Frida / Xposed / LSPosed / Substrate libraries
     val mapsHit =
       runCatching {
           val mapsFile = File("/proc/self/maps")
@@ -127,14 +155,16 @@ class RuntimeIntegrityGuard(private val context: Context) : IntegrityChecker {
                 lower.contains(gumToken) ||
                 lower.contains(fridaServerToken) ||
                 lower.contains(xposedToken) ||
-                lower.contains(lsposedToken)
+                lower.contains(lsposedToken) ||
+                lower.contains(linjectorToken) ||
+                lower.contains(substrateToken)
             }
           }
         }
         .getOrDefault(false)
     if (mapsHit) return true
 
-    // 3. Probe default Frida server ports (27042, 27043) quickly on loopback
+    // 5. Probe default Frida server ports (27042, 27043) quickly on loopback
     for (port in intArrayOf(27042, 27043)) {
       val open =
         runCatching {
@@ -148,5 +178,24 @@ class RuntimeIntegrityGuard(private val context: Context) : IntegrityChecker {
     }
 
     return false
+  }
+
+  private fun hasActiveNativeTracer(tracerPidToken: String): Boolean {
+    return runCatching {
+        val statusFile = File("/proc/self/status")
+        if (!statusFile.exists() || !statusFile.canRead()) return@runCatching false
+        statusFile.useLines { lines ->
+          lines.any { raw ->
+            val lower = raw.lowercase(Locale.US)
+            if (lower.startsWith("$tracerPidToken:")) {
+              val pid = lower.substringAfter(':').trim().toIntOrNull() ?: 0
+              pid > 0
+            } else {
+              false
+            }
+          }
+        }
+      }
+      .getOrDefault(false)
   }
 }

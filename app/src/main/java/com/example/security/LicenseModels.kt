@@ -40,5 +40,6 @@ sealed class GateUiState {
     override val hwid: String,
     val verifiedAtMs: Long,
     val expiresAtMs: Long? = null,
+    val sessionToken: String = "",
   ) : GateUiState()
 }

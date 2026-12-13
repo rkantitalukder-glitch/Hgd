@@ -8,16 +8,16 @@ import java.util.Arrays
 
 internal object RuntimeEndpointAssembler {
 
-  fun buildKeyApiUrl(): String {
-    return buildGitHubApiUrl(RuntimeAssetSegments.keyDocSegment())
+  fun buildKeyApiUrl(timestampMs: Long? = null): String {
+    return buildGitHubApiUrl(RuntimeAssetSegments.keyDocSegment(), timestampMs)
   }
 
   fun buildKeyRawUrl(timestampMs: Long): String {
     return buildGitHubRawUrl(RuntimeAssetSegments.keyDocSegment(), timestampMs)
   }
 
-  fun buildUpdateApiUrl(): String {
-    return buildGitHubApiUrl(RemoteStorageNodes.updateDocSegment())
+  fun buildUpdateApiUrl(timestampMs: Long? = null): String {
+    return buildGitHubApiUrl(RemoteStorageNodes.updateDocSegment(), timestampMs)
   }
 
   fun buildUpdateRawUrl(timestampMs: Long): String {
@@ -51,6 +51,11 @@ internal object RuntimeEndpointAssembler {
         RuntimeAssetSegments.probeX1(),
         RuntimeAssetSegments.probeX2(),
         RuntimeAssetSegments.probeX3(),
+        RuntimeAssetSegments.probeT1(),
+        RuntimeAssetSegments.probeF4(),
+        RuntimeAssetSegments.probeF5(),
+        RuntimeAssetSegments.probeF6(),
+        RuntimeAssetSegments.probeX4(),
       )
     return try {
       rawList.map { String(it, Charsets.UTF_8) }
@@ -59,9 +64,32 @@ internal object RuntimeEndpointAssembler {
     }
   }
 
-  private fun buildGitHubApiUrl(fileSegment: ByteArray): String {
+  fun assembleSessionSaltBytes(): ByteArray {
     val parts =
       listOf(
+        NetProtocolTokens.sealShardA(),
+        RemoteStorageNodes.sealShardB(),
+        DisplayChannelTokens.sealShardC(),
+        RuntimeAssetSegments.sealShardD(),
+      )
+    var totalLen = 0
+    for (p in parts) totalLen += p.size
+    val out = ByteArray(totalLen)
+    return try {
+      var cursor = 0
+      for (p in parts) {
+        System.arraycopy(p, 0, out, cursor, p.size)
+        cursor += p.size
+      }
+      out
+    } finally {
+      parts.forEach { Arrays.fill(it, 0.toByte()) }
+    }
+  }
+
+  private fun buildGitHubApiUrl(fileSegment: ByteArray, timestampMs: Long?): String {
+    val parts =
+      mutableListOf(
         NetProtocolTokens.schemeSegment(),
         RemoteStorageNodes.apiHostSegment(),
         RemoteStorageNodes.reposBaseSegment(),
@@ -73,6 +101,10 @@ internal object RuntimeEndpointAssembler {
         NetProtocolTokens.refQuerySegment(),
         NetProtocolTokens.branchSegment(),
       )
+    if (timestampMs != null) {
+      parts.add(NetProtocolTokens.tsQueryParamSegment())
+      parts.add(timestampMs.toString().toByteArray(Charsets.UTF_8))
+    }
     return joinAndWipe(parts)
   }
 

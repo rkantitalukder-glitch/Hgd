@@ -72,7 +72,7 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
       context = application,
       vaultRepo = vaultRepo,
       extensionManager = extensionManager,
-      isAccessUnlocked = { _gateUiState.value is GateUiState.Unlocked },
+      isAccessUnlocked = { isSealVerifiedUnlocked(_gateUiState.value) },
       performanceProfileProvider = { performanceManager.profile.value },
     )
 
@@ -106,18 +106,32 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
 
   init {
     com.example.license.LicenseManager.warmUpSessionState(application)
+    com.example.license.SubscriptionPolicyEngine.syncEntitlementCache(application)
     com.example.auth.DeviceAuthController.initializeSession(application)
+    com.example.auth.TokenIntegrityBridge.handshakeSessionToken(application)
     com.example.activation.ActivationGateGuard.verifyAppSignature(application)
     com.example.scripts.AutomationScriptVault.preloadManifestMetadata()
     verifyAccessAndUpdate(forceUiChecking = true)
     viewModelScope.launch {
       while (isActive) {
         delay(90_000L)
-        if (_gateUiState.value is GateUiState.Unlocked) {
+        if (isSealVerifiedUnlocked(_gateUiState.value)) {
           verifyAccessAndUpdate(forceUiChecking = false)
         }
       }
     }
+  }
+
+  fun isGateSealValid(gate: GateUiState.Unlocked): Boolean = isSealVerifiedUnlocked(gate)
+
+  private fun isSealVerifiedUnlocked(gate: GateUiState): Boolean {
+    if (gate !is GateUiState.Unlocked) return false
+    return com.example.security.SessionSealVerifier.verifySeal(
+      hwid = gate.hwid,
+      verifiedAtMs = gate.verifiedAtMs,
+      expiresAtMs = gate.expiresAtMs,
+      sessionToken = gate.sessionToken,
+    )
   }
 
   internal fun installLicenseRepositoryForTest(repo: LicenseGateRepository) {
@@ -127,7 +141,7 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
 
   fun onAppResumed() {
     performanceManager.restoreBaselineIfHealthy(getApplication())
-    val unlocked = _gateUiState.value is GateUiState.Unlocked
+    val unlocked = isSealVerifiedUnlocked(_gateUiState.value)
     verifyAccessAndUpdate(forceUiChecking = !unlocked && _gateUiState.value !is GateUiState.ForceUpdate)
   }
 
@@ -144,17 +158,20 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
           lastVerifyCheckAtMs = System.currentTimeMillis()
           lastVerifyElapsedMs = SystemClock.elapsedRealtime()
           expiryWatcherJob?.cancel()
-          if (nextState !is GateUiState.Unlocked) {
+          if (!isSealVerifiedUnlocked(nextState)) {
             stopAllTabsInternal()
-          } else if (nextState.expiresAtMs != null) {
-            val remainingMs = nextState.expiresAtMs - nextState.verifiedAtMs
-            expiryWatcherJob =
-              viewModelScope.launch {
-                val waitMs =
-                  if (remainingMs <= 0L) 200L else minOf(remainingMs, 1_800_000L) + 1_000L
-                delay(waitMs)
-                verifyAccessAndUpdate(forceUiChecking = false)
-              }
+          } else {
+            val unlocked = nextState as GateUiState.Unlocked
+            if (unlocked.expiresAtMs != null) {
+              val remainingMs = unlocked.expiresAtMs - unlocked.verifiedAtMs
+              expiryWatcherJob =
+                viewModelScope.launch {
+                  val waitMs =
+                    if (remainingMs <= 0L) 200L else minOf(remainingMs, 1_800_000L) + 1_000L
+                  delay(waitMs)
+                  verifyAccessAndUpdate(forceUiChecking = false)
+                }
+            }
           }
           _gateUiState.value = nextState
         } finally {
@@ -166,18 +183,19 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
 
   private fun guardActionPermitted(): Boolean {
     val gate = _gateUiState.value
-    if (gate !is GateUiState.Unlocked) {
+    if (!isSealVerifiedUnlocked(gate)) {
       return false
     }
-    val expiresAtMs = gate.expiresAtMs
+    val unlocked = gate as GateUiState.Unlocked
+    val expiresAtMs = unlocked.expiresAtMs
     if (expiresAtMs != null) {
       val estimatedNowMs =
-        gate.verifiedAtMs + (SystemClock.elapsedRealtime() - lastVerifyElapsedMs).coerceAtLeast(0L)
+        unlocked.verifiedAtMs + (SystemClock.elapsedRealtime() - lastVerifyElapsedMs).coerceAtLeast(0L)
       if (estimatedNowMs > expiresAtMs) {
         stopAllTabsInternal()
         _gateUiState.value =
           GateUiState.Locked(
-            hwid = gate.hwid,
+            hwid = unlocked.hwid,
             reason = LockReason.EXPIRED,
             detailMessage = "Your timed license has expired. Request a renewal to continue.",
           )
@@ -191,7 +209,7 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
     if (now - lastVerifyCheckAtMs > 15_000L && !verifyMutex.isLocked) {
       verifyAccessAndUpdate(forceUiChecking = false)
     }
-    return _gateUiState.value is GateUiState.Unlocked
+    return isSealVerifiedUnlocked(_gateUiState.value)
   }
 
   fun ensureSlotsInitialized() {

@@ -496,7 +496,62 @@ class MetaAutoProTest {
     keyApiBody = JSONObject().put("encoding", "base64").put("content", encodedLifetime).toString()
     val stateLifetime = repo.verifyLiveAccess()
     assertTrue(stateLifetime is com.example.security.GateUiState.Unlocked)
-    assertEquals(null, (stateLifetime as com.example.security.GateUiState.Unlocked).expiresAtMs)
+    val unlockedLifetime = stateLifetime as com.example.security.GateUiState.Unlocked
+    assertEquals(null, unlockedLifetime.expiresAtMs)
+    assertTrue(
+      com.example.security.SessionSealVerifier.verifySeal(
+        unlockedLifetime.hwid,
+        unlockedLifetime.verifiedAtMs,
+        unlockedLifetime.expiresAtMs,
+        unlockedLifetime.sessionToken,
+      )
+    )
+    assertFalse(
+      com.example.security.SessionSealVerifier.verifySeal(
+        unlockedLifetime.hwid,
+        unlockedLifetime.verifiedAtMs,
+        unlockedLifetime.expiresAtMs,
+        "",
+      )
+    )
+
+    // 8. Stale GitHub API CDN returning UNREGISTERED falls back to raw URL and unlocks immediately
+    val staleApiAndFreshRawTransport =
+      object : com.example.security.RemoteLicenseTransport {
+        override suspend fun fetchText(url: String, isGitHubApi: Boolean): com.example.security.RemoteFetchResult {
+          return when {
+            url.contains("Update.json") -> com.example.security.RemoteFetchResult(404, "")
+            isGitHubApi ->
+              com.example.security.RemoteFetchResult(
+                200,
+                JSONObject().put("encoding", "base64").put("content", encodedUnregistered).toString(),
+                serverTimeMs = fixedNow,
+              )
+            else ->
+              com.example.security.RemoteFetchResult(
+                200,
+                "\uFEFF$hwid1|${fixedNow + 900_000L}|rh\n",
+                serverTimeMs = fixedNow,
+              )
+          }
+        }
+      }
+    val lagResilientRepo =
+      com.example.security.LicenseGateRepository(idProvider, cleanIntegrity, staleApiAndFreshRawTransport)
+    val stateFallbackUnlocked = lagResilientRepo.verifyLiveAccess()
+    assertTrue(stateFallbackUnlocked is com.example.security.GateUiState.Unlocked)
+    assertEquals(fixedNow + 900_000L, (stateFallbackUnlocked as com.example.security.GateUiState.Unlocked).expiresAtMs)
+
+    // 9. Multi-format KeyMatchEvaluator checks (BOM, user label only, dashless HWID, BANNED token)
+    val labelOnly = com.example.security.KeyMatchEvaluator.evaluate("\uFEFF$hwid1|rh\n", hwid1, fixedNow)
+    assertTrue(labelOnly is com.example.security.GateUiState.Unlocked)
+
+    val dashless = hwid1.replace("-", "").lowercase()
+    val colonFormat = com.example.security.KeyMatchEvaluator.evaluate("$dashless:LIFETIME", hwid1, fixedNow)
+    assertTrue(colonFormat is com.example.security.GateUiState.Unlocked)
+
+    val bannedLine = com.example.security.KeyMatchEvaluator.evaluate("$hwid1|BANNED|rh", hwid1, fixedNow)
+    assertTrue(bannedLine is com.example.security.GateUiState.Locked)
   }
 
   @Test

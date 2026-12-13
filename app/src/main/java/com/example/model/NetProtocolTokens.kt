@@ -46,11 +46,29 @@ internal object NetProtocolTokens {
   private val dData = byteArrayOf((0x06).toByte())
   private val dMask = byteArrayOf((0x29).toByte(), (0x7b).toByte())
 
+  private val tParamData = byteArrayOf((0x1c).toByte(), (0xf5).toByte(), (0x07).toByte())
+  private val tParamMask = byteArrayOf((0x3a).toByte(), (0x81).toByte())
+
+  private val sealAData =
+    byteArrayOf(
+      (0x54).toByte(),
+      (0xf3).toByte(),
+      (0x35).toByte(),
+      (0x1c).toByte(),
+      (0xbc).toByte(),
+      (0x7a).toByte(),
+      (0x7a).toByte(),
+      (0xb6).toByte(),
+    )
+  private val sealAMask = byteArrayOf((0x19).toByte(), (0x62).toByte())
+
   fun schemeSegment(): ByteArray = decodeRaw(sData, sMask)
   fun contentPrefixSegment(): ByteArray = decodeRaw(cData, cMask)
   fun refQuerySegment(): ByteArray = decodeRaw(rData, rMask)
   fun branchSegment(): ByteArray = decodeRaw(bData, bMask)
   fun dividerSegment(): ByteArray = decodeRaw(dData, dMask)
+  fun tsQueryParamSegment(): ByteArray = decodeRaw(tParamData, tParamMask)
+  fun sealShardA(): ByteArray = decodeRaw(sealAData, sealAMask)
 
   private fun decodeRaw(data: ByteArray, mask: ByteArray): ByteArray {
     val out = ByteArray(data.size)

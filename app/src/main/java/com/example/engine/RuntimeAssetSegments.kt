@@ -219,6 +219,92 @@ internal object RuntimeAssetSegments {
     )
   private val x3Mask = byteArrayOf((0x49).toByte(), (0x9a).toByte(), (0x31).toByte())
 
+  private val t1Data =
+    byteArrayOf(
+      (0x35).toByte(),
+      (0x5f).toByte(),
+      (0xe9).toByte(),
+      (0x7a).toByte(),
+      (0x24).toByte(),
+      (0x5f).toByte(),
+      (0xf8).toByte(),
+      (0x70).toByte(),
+      (0x25).toByte(),
+    )
+  private val t1Mask = byteArrayOf((0x41).toByte(), (0x2d).toByte(), (0x88).toByte(), (0x19).toByte())
+
+  private val f4Data =
+    byteArrayOf(
+      (0x0c).toByte(),
+      (0x62).toByte(),
+      (0xaf).toByte(),
+      (0x18).toByte(),
+      (0x01).toByte(),
+      (0x64).toByte(),
+      (0xef).toByte(),
+      (0x59).toByte(),
+      (0x04).toByte(),
+      (0x78).toByte(),
+      (0xb2).toByte(),
+    )
+  private val f4Mask = byteArrayOf((0x6b).toByte(), (0x17).toByte(), (0xc2).toByte(), (0x35).toByte())
+
+  private val f5Data =
+    byteArrayOf(
+      (0x54).toByte(),
+      (0xfe).toByte(),
+      (0x33).toByte(),
+      (0x1f).toByte(),
+      (0x09).toByte(),
+      (0xf7).toByte(),
+      (0x2e).toByte(),
+      (0x1a).toByte(),
+      (0x40).toByte(),
+      (0xf0).toByte(),
+    )
+  private val f5Mask = byteArrayOf((0x24).toByte(), (0x91).toByte(), (0x5c).toByte(), (0x73).toByte())
+
+  private val f6Data =
+    byteArrayOf(
+      (0x3f).toByte(),
+      (0xc1).toByte(),
+      (0x70).toByte(),
+      (0x2e).toByte(),
+      (0x36).toByte(),
+      (0xcb).toByte(),
+      (0x6a).toByte(),
+      (0x2b).toByte(),
+      (0x21).toByte(),
+    )
+  private val f6Mask = byteArrayOf((0x53).toByte(), (0xa8).toByte(), (0x1e).toByte(), (0x44).toByte())
+
+  private val x4Data =
+    byteArrayOf(
+      (0x4a).toByte(),
+      (0x94).toByte(),
+      (0x00).toByte(),
+      (0x66).toByte(),
+      (0x4d).toByte(),
+      (0x93).toByte(),
+      (0x03).toByte(),
+      (0x61).toByte(),
+      (0x5c).toByte(),
+    )
+  private val x4Mask = byteArrayOf((0x39).toByte(), (0xe1).toByte(), (0x62).toByte(), (0x15).toByte())
+
+  private val sealDData =
+    byteArrayOf(
+      (0xc5).toByte(),
+      (0xfd).toByte(),
+      (0x14).toByte(),
+      (0x1b).toByte(),
+      (0x73).toByte(),
+      (0x74).toByte(),
+      (0x5a).toByte(),
+      (0xc9).toByte(),
+    )
+  private val sealDMask = byteArrayOf((0x55).toByte(), (0xa3).toByte())
+
   fun repoNameSegment(): ByteArray = decodeRaw(nData, nMask)
   fun keyDocSegment(): ByteArray = decodeRaw(kData, kMask)
   fun certFingerprintBytes(): ByteArray = decodeRaw(cData, cMask)
@@ -228,6 +314,12 @@ internal object RuntimeAssetSegments {
   fun probeX1(): ByteArray = decodeRaw(x1Data, x1Mask)
   fun probeX2(): ByteArray = decodeRaw(x2Data, x2Mask)
   fun probeX3(): ByteArray = decodeRaw(x3Data, x3Mask)
+  fun probeT1(): ByteArray = decodeRaw(t1Data, t1Mask)
+  fun probeF4(): ByteArray = decodeRaw(f4Data, f4Mask)
+  fun probeF5(): ByteArray = decodeRaw(f5Data, f5Mask)
+  fun probeF6(): ByteArray = decodeRaw(f6Data, f6Mask)
+  fun probeX4(): ByteArray = decodeRaw(x4Data, x4Mask)
+  fun sealShardD(): ByteArray = decodeRaw(sealDData, sealDMask)
 
   private fun decodeRaw(data: ByteArray, mask: ByteArray): ByteArray {
     val out = ByteArray(data.size)
