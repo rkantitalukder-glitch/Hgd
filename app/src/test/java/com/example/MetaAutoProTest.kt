@@ -704,9 +704,18 @@ class MetaAutoProTest {
     assertTrue(shimJs.contains("notifyAccountSaved"))
     assertTrue(bgJs.contains("CARD_VERIFICATION_RESET:"))
     assertTrue(bgJs.contains("card_reset"))
+    assertTrue(bgJs.contains("meta_ai_login_after_muse"))
+    assertTrue(bgJs.contains("stepMetaAiLoginAfterMuse"))
+    assertTrue(bgJs.contains("Enter password instead"))
+    assertTrue(bgJs.contains("Use mobile number or email address"))
+    assertTrue(bgJs.contains("hasUnsolvedCaptchaWidget"))
     assertTrue(helpersJs.contains("confirm that it's you with a card"))
     assertTrue(helpersJs.contains("cardVerification"))
     assertTrue(helpersJs.contains("onCardVerification"))
+    assertTrue(helpersJs.contains("onMetaAiLoggedIn"))
+    assertTrue(helpersJs.contains("where should we start"))
+    assertTrue(helpersJs.contains("hasUnsolvedCaptchaWidget"))
+    assertTrue(helpersJs.contains("hasSolvedCaptchaWidget"))
     assertTrue(helpersJs.contains("getSearchRoots"))
   }
 
