@@ -64,6 +64,7 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
       identityProvider = identityProvider,
       integrityChecker = integrityGuard,
       transport = OkHttpLicenseTransport { secretVault.getGitHubPat() },
+      secretVault = secretVault,
     )
 
   private val verifyMutex = Mutex()
@@ -118,16 +119,16 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
     com.example.auth.TokenIntegrityBridge.handshakeSessionToken(application)
     com.example.activation.ActivationGateGuard.verifyAppSignature(application)
     com.example.scripts.AutomationScriptVault.preloadManifestMetadata()
-    verifyAccessAndUpdate(forceUiChecking = true)
+    verifyAccessAndUpdate(forceUiChecking = true, forceFresh = true)
     viewModelScope.launch {
       while (isActive) {
-        delay(60_000L)
+        delay(180_000L)
         if (RuntimeIntegrityGuard.isQuickTamperDetected(getApplication())) {
           lockForTamper()
           continue
         }
         if (isSealVerifiedUnlocked(_gateUiState.value)) {
-          verifyAccessAndUpdate(forceUiChecking = false)
+          verifyAccessAndUpdate(forceUiChecking = false, forceFresh = false)
         }
       }
     }
@@ -148,7 +149,7 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
 
   internal fun installLicenseRepositoryForTest(repo: LicenseGateRepository) {
     licenseRepo = repo
-    verifyAccessAndUpdate(forceUiChecking = false)
+    verifyAccessAndUpdate(forceUiChecking = false, forceFresh = true)
   }
 
   fun onAppResumed() {
@@ -158,7 +159,14 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
       return
     }
     val unlocked = isSealVerifiedUnlocked(_gateUiState.value)
-    verifyAccessAndUpdate(forceUiChecking = !unlocked && _gateUiState.value !is GateUiState.ForceUpdate)
+    val now = System.currentTimeMillis()
+    if (unlocked && (now - lastVerifyCheckAtMs) < 30_000L) {
+      return
+    }
+    verifyAccessAndUpdate(
+      forceUiChecking = !unlocked && _gateUiState.value !is GateUiState.ForceUpdate,
+      forceFresh = !unlocked || _gateUiState.value is GateUiState.ForceUpdate,
+    )
   }
 
   private fun lockForTamper() {
@@ -171,7 +179,10 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
       )
   }
 
-  fun verifyAccessAndUpdate(forceUiChecking: Boolean = true) {
+  fun verifyAccessAndUpdate(
+    forceUiChecking: Boolean = true,
+    forceFresh: Boolean = true,
+  ) {
     viewModelScope.launch {
       verifyMutex.withLock {
         val current = _gateUiState.value
@@ -180,31 +191,35 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
         }
         _isGateRefreshing.value = true
         try {
-          val nextState = licenseRepo.verifyLiveAccess()
-          lastVerifyCheckAtMs = System.currentTimeMillis()
-          lastVerifyElapsedMs = SystemClock.elapsedRealtime()
-          expiryWatcherJob?.cancel()
-          if (!isSealVerifiedUnlocked(nextState)) {
-            stopAllTabsInternal()
-          } else {
-            val unlocked = nextState as GateUiState.Unlocked
-            if (unlocked.expiresAtMs != null) {
-              val remainingMs = unlocked.expiresAtMs - unlocked.verifiedAtMs
-              expiryWatcherJob =
-                viewModelScope.launch {
-                  val waitMs =
-                    if (remainingMs <= 0L) 200L else minOf(remainingMs, 1_800_000L) + 1_000L
-                  delay(waitMs)
-                  verifyAccessAndUpdate(forceUiChecking = false)
-                }
-            }
-          }
-          _gateUiState.value = nextState
+          val nextState = licenseRepo.verifyLiveAccess(forceFresh = forceFresh)
+          applyVerifiedGateState(nextState)
         } finally {
           _isGateRefreshing.value = false
         }
       }
     }
+  }
+
+  private fun applyVerifiedGateState(nextState: GateUiState) {
+    lastVerifyCheckAtMs = System.currentTimeMillis()
+    lastVerifyElapsedMs = SystemClock.elapsedRealtime()
+    expiryWatcherJob?.cancel()
+    if (!isSealVerifiedUnlocked(nextState)) {
+      stopAllTabsInternal()
+    } else {
+      val unlocked = nextState as GateUiState.Unlocked
+      if (unlocked.expiresAtMs != null) {
+        val remainingMs = unlocked.expiresAtMs - unlocked.verifiedAtMs
+        expiryWatcherJob =
+          viewModelScope.launch {
+            val waitMs =
+              if (remainingMs <= 0L) 200L else minOf(remainingMs, 1_800_000L) + 1_000L
+            delay(waitMs)
+            verifyAccessAndUpdate(forceUiChecking = false, forceFresh = true)
+          }
+      }
+    }
+    _gateUiState.value = nextState
   }
 
   private fun guardActionPermitted(): Boolean {
@@ -230,14 +245,14 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
             detailMessage = "Your timed license has expired. Request a renewal to continue.",
           )
         if (!verifyMutex.isLocked) {
-          verifyAccessAndUpdate(forceUiChecking = false)
+          verifyAccessAndUpdate(forceUiChecking = false, forceFresh = true)
         }
         return false
       }
     }
     val now = System.currentTimeMillis()
-    if (now - lastVerifyCheckAtMs > 15_000L && !verifyMutex.isLocked) {
-      verifyAccessAndUpdate(forceUiChecking = false)
+    if (now - lastVerifyCheckAtMs > 60_000L && !verifyMutex.isLocked) {
+      verifyAccessAndUpdate(forceUiChecking = false, forceFresh = false)
     }
     return isSealVerifiedUnlocked(_gateUiState.value)
   }

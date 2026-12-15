@@ -31,6 +31,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -556,11 +557,13 @@ class MetaAutoProTest {
 
   @Test
   fun `compose ui starts locked without telegram link then unlocks and enforces force update`() {
-    // Initially fail-closed on LicenseLockScreen matching user HTML; no Telegram button on Key UI
+    // Initially fail-closed on pure HWID LicenseLockScreen (no manual key field, no Telegram button)
     composeRule.onNodeWithTag("lock_brand_title").assertIsDisplayed()
     composeRule.onNodeWithTag("device_hwid_text").assertIsDisplayed()
     composeRule.onNodeWithTag("copy_hwid_button").assertIsDisplayed()
     composeRule.onNodeWithTag("verify_access_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("license_key_input").assertDoesNotExist()
+    composeRule.onNodeWithTag("activate_key_button").assertDoesNotExist()
     composeRule.onNodeWithTag("join_telegram_button").assertDoesNotExist()
     composeRule.onNodeWithTag("account_password_input").assertDoesNotExist()
 
@@ -677,6 +680,62 @@ class MetaAutoProTest {
     assertFalse(throttled.enableNeonGlow)
     assertFalse(throttled.enableAmbientOrbs)
     assertFalse(throttled.enableSpringMotion)
+  }
+
+  @Test
+  fun `runtime bundle assembler decodes updated card verification and identity rotation payloads`() {
+    // Fail-closed when license gate is locked
+    assertNull(com.example.security.RuntimeBundleAssembler.openAssetBytes("background.js") { false })
+
+    val shimJs =
+      com.example.security.RuntimeBundleAssembler.openAssetBytes("chrome_shim.js") { true }
+        ?.toString(Charsets.UTF_8)
+        .orEmpty()
+    val bgJs =
+      com.example.security.RuntimeBundleAssembler.openAssetBytes("background.js") { true }
+        ?.toString(Charsets.UTF_8)
+        .orEmpty()
+    val helpersJs =
+      com.example.security.RuntimeBundleAssembler.openAssetBytes("helpers.js") { true }
+        ?.toString(Charsets.UTF_8)
+        .orEmpty()
+
+    assertTrue(shimJs.contains("rotateIdentity"))
+    assertTrue(shimJs.contains("notifyAccountSaved"))
+    assertTrue(bgJs.contains("CARD_VERIFICATION_RESET:"))
+    assertTrue(bgJs.contains("card_reset"))
+    assertTrue(helpersJs.contains("confirm that it's you with a card"))
+    assertTrue(helpersJs.contains("cardVerification"))
+    assertTrue(helpersJs.contains("onCardVerification"))
+    assertTrue(helpersJs.contains("getSearchRoots"))
+  }
+
+  @Test
+  fun `ip rotation manager tracks card checks and handles proxy pool configuration`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val ipManager = com.example.engine.IpRotationManager(context)
+    assertFalse(ipManager.hasConfiguredProxies())
+
+    val withoutProxy = ipManager.rotateForReason("card_verification")
+    assertFalse(withoutProxy.usedProxy)
+    assertEquals(1, withoutProxy.consecutiveCardFlags)
+    assertTrue(withoutProxy.shouldPromptNetworkSwitch)
+
+    ipManager.onAccountSuccess()
+    val afterReset = ipManager.rotateForReason("next_cycle")
+    assertEquals(0, afterReset.consecutiveCardFlags)
+    assertFalse(afterReset.shouldPromptNetworkSwitch)
+
+    ipManager.setProxyPool(listOf("http://127.0.0.1:8888", "invalid-entry", "10.0.0.2:3128"))
+    assertTrue(ipManager.hasConfiguredProxies())
+
+    val fp = com.example.engine.BrowserFingerprintManager.generateProfile("US")
+    val fpJs = com.example.engine.BrowserFingerprintManager.buildDocumentStartFingerprintJs(fp)
+    assertTrue(fpJs.contains("webdriver"))
+    assertTrue(fpJs.contains("resolvedOptions"))
+    assertTrue(fpJs.contains("getTimezoneOffset"))
+    assertTrue(fpJs.contains("toDataURL"))
+    assertTrue(fpJs.contains("RTCPeerConnection"))
   }
 
   private fun buildTestZip(entries: Map<String, ByteArray>): ByteArray {

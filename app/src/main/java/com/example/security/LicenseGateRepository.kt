@@ -7,17 +7,18 @@ class LicenseGateRepository(
   private val identityProvider: DeviceIdentityProvider,
   private val integrityChecker: IntegrityChecker,
   private val transport: RemoteLicenseTransport = OkHttpLicenseTransport(),
+  @Suppress("unused") private val secretVault: KeystoreSecretVault? = null,
 ) {
 
   private val updateVerifier = UpdatePolicyVerifier(transport)
 
   fun currentDeviceHwid(): String = identityProvider.getPermanentHwid()
 
-  suspend fun verifyLiveAccess(): GateUiState {
+  suspend fun verifyLiveAccess(forceFresh: Boolean = true): GateUiState {
     val hwid = identityProvider.getPermanentHwid()
 
     // 1. Force Update Check (takes precedence over license unlock)
-    when (val updateOutcome = updateVerifier.checkLive()) {
+    when (val updateOutcome = updateVerifier.checkLive(forceFresh = forceFresh)) {
       is UpdateFetchOutcome.Required -> {
         return GateUiState.ForceUpdate(hwid = hwid, updateInfo = updateOutcome.info)
       }
@@ -41,7 +42,7 @@ class LicenseGateRepository(
       )
     }
 
-    // 3. Live Dual-Source Fail-Closed HWID Check (API + cache-busted Raw CDN)
+    // 3. Live Dual-Source Fail-Closed Check (API + cache-busted Raw CDN)
     val nowMs = System.currentTimeMillis()
     val apiCandidate = fetchApiCandidate(nowMs, hwid)
     if (apiCandidate is GateUiState.Unlocked) {
@@ -96,6 +97,8 @@ class LicenseGateRepository(
         detailMessage = "Unable to verify license online. Connect to the internet and retry.",
       )
     }
-    return states.firstOrNull { it.reason == LockReason.EXPIRED } ?: states.first()
+    return states.firstOrNull { it.reason == LockReason.EXPIRED }
+      ?: states.firstOrNull { it.reason == LockReason.DEVICE_MISMATCH }
+      ?: states.first()
   }
 }

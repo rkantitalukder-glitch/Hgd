@@ -11,12 +11,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -112,7 +114,7 @@ fun WebGridScreen(
         modifier =
           Modifier
             .fillMaxWidth()
-            .then(if (topRowVisible) Modifier.weight(1f) else Modifier.height(0.dp)),
+            .then(if (topRowVisible) Modifier.weight(1f) else Modifier.height(1.dp).alpha(0.01f)),
         horizontalArrangement = Arrangement.spacedBy(gridGap),
       ) {
         val t1Weight =
@@ -139,7 +141,7 @@ fun WebGridScreen(
             onWipe = { onWipeTab(0) },
             onZoom = { onToggleZoom(0) },
             modifier =
-              if (zoomedTabIndex == 1) Modifier.size(0.dp)
+              if (zoomedTabIndex == 1) Modifier.width(1.dp).fillMaxHeight().alpha(0.01f)
               else Modifier.weight(t1Weight).fillMaxSize(),
           )
         }
@@ -155,7 +157,7 @@ fun WebGridScreen(
             onWipe = { onWipeTab(1) },
             onZoom = { onToggleZoom(1) },
             modifier =
-              if (zoomedTabIndex == 0) Modifier.size(0.dp)
+              if (zoomedTabIndex == 0) Modifier.width(1.dp).fillMaxHeight().alpha(0.01f)
               else Modifier.weight(t2Weight).fillMaxSize(),
           )
         }
@@ -166,7 +168,7 @@ fun WebGridScreen(
         modifier =
           Modifier
             .fillMaxWidth()
-            .then(if (bottomRowVisible) Modifier.weight(1f) else Modifier.height(0.dp)),
+            .then(if (bottomRowVisible) Modifier.weight(1f) else Modifier.height(1.dp).alpha(0.01f)),
         horizontalArrangement = Arrangement.spacedBy(gridGap),
       ) {
         val t3Weight =
@@ -193,7 +195,7 @@ fun WebGridScreen(
             onWipe = { onWipeTab(2) },
             onZoom = { onToggleZoom(2) },
             modifier =
-              if (zoomedTabIndex == 3) Modifier.size(0.dp)
+              if (zoomedTabIndex == 3) Modifier.width(1.dp).fillMaxHeight().alpha(0.01f)
               else Modifier.weight(t3Weight).fillMaxSize(),
           )
         }
@@ -209,7 +211,7 @@ fun WebGridScreen(
             onWipe = { onWipeTab(3) },
             onZoom = { onToggleZoom(3) },
             modifier =
-              if (zoomedTabIndex == 2) Modifier.size(0.dp)
+              if (zoomedTabIndex == 2) Modifier.width(1.dp).fillMaxHeight().alpha(0.01f)
               else Modifier.weight(t4Weight).fillMaxSize(),
           )
         }

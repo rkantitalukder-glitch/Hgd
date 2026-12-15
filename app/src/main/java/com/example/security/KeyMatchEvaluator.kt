@@ -38,8 +38,9 @@ internal object KeyMatchEvaluator {
     hwid: String,
     effectiveNowMs: Long,
   ): GateUiState {
-    val cleanTarget = hwid.trim()
-    val normTarget = normalizeAlphaNum(cleanTarget)
+    val cleanHwid = hwid.trim()
+    val normHwid = normalizeAlphaNum(cleanHwid)
+
     var hasLifetime = false
     var bestExpiryMs: Long? = null
     var sawExpired = false
@@ -47,39 +48,38 @@ internal object KeyMatchEvaluator {
     val sanitizedText = keyText.replace("\uFEFF", "")
     val trimmedAll = sanitizedText.trim()
 
+    fun accumulateOutcome(outcome: EntryMatch) {
+      when (outcome) {
+        is EntryMatch.Lifetime -> hasLifetime = true
+        is EntryMatch.TimedValid -> {
+          if (bestExpiryMs == null || outcome.expiresAtMs > bestExpiryMs!!) {
+            bestExpiryMs = outcome.expiresAtMs
+          }
+        }
+        is EntryMatch.ExpiredOrRevoked -> sawExpired = true
+        is EntryMatch.NoMatch -> Unit
+      }
+    }
+
     if (trimmedAll.startsWith("[")) {
       runCatching { JSONArray(trimmedAll) }.getOrNull()?.let { arr ->
         for (i in 0 until arr.length()) {
           val elem = arr.opt(i) ?: continue
           if (elem is JSONObject) {
-            val outcome = evaluateJsonObject(elem, cleanTarget, normTarget, effectiveNowMs)
-            when (outcome) {
-              is EntryMatch.Lifetime -> hasLifetime = true
-              is EntryMatch.TimedValid -> {
-                if (bestExpiryMs == null || outcome.expiresAtMs > bestExpiryMs) {
-                  bestExpiryMs = outcome.expiresAtMs
-                }
-              }
-              is EntryMatch.ExpiredOrRevoked -> sawExpired = true
-              is EntryMatch.NoMatch -> Unit
-            }
+            accumulateOutcome(evaluateJsonObject(elem, cleanHwid, normHwid, effectiveNowMs))
             if (hasLifetime) break
           } else if (elem is String) {
-            val outcome = evaluateLine(elem, cleanTarget, normTarget, effectiveNowMs)
-            when (outcome) {
-              is EntryMatch.Lifetime -> hasLifetime = true
-              is EntryMatch.TimedValid -> {
-                if (bestExpiryMs == null || outcome.expiresAtMs > bestExpiryMs) {
-                  bestExpiryMs = outcome.expiresAtMs
-                }
-              }
-              is EntryMatch.ExpiredOrRevoked -> sawExpired = true
-              is EntryMatch.NoMatch -> Unit
-            }
+            accumulateOutcome(evaluateLine(elem, cleanHwid, normHwid, effectiveNowMs))
             if (hasLifetime) break
           }
         }
-        return buildState(cleanTarget, effectiveNowMs, hasLifetime, bestExpiryMs, sawExpired)
+        return buildState(
+          hwid = cleanHwid,
+          effectiveNowMs = effectiveNowMs,
+          hasLifetime = hasLifetime,
+          bestExpiryMs = bestExpiryMs,
+          sawExpired = sawExpired,
+        )
       }
     }
 
@@ -91,30 +91,25 @@ internal object KeyMatchEvaluator {
         if (cleanLine.startsWith("{") && cleanLine.endsWith("}")) {
           val obj = runCatching { JSONObject(cleanLine) }.getOrNull()
           if (obj != null) {
-            evaluateJsonObject(obj, cleanTarget, normTarget, effectiveNowMs)
+            evaluateJsonObject(obj, cleanHwid, normHwid, effectiveNowMs)
           } else {
-            evaluateLine(cleanLine, cleanTarget, normTarget, effectiveNowMs)
+            evaluateLine(cleanLine, cleanHwid, normHwid, effectiveNowMs)
           }
         } else {
-          evaluateLine(cleanLine, cleanTarget, normTarget, effectiveNowMs)
+          evaluateLine(cleanLine, cleanHwid, normHwid, effectiveNowMs)
         }
 
-      when (outcome) {
-        is EntryMatch.Lifetime -> {
-          hasLifetime = true
-          break
-        }
-        is EntryMatch.TimedValid -> {
-          if (bestExpiryMs == null || outcome.expiresAtMs > bestExpiryMs) {
-            bestExpiryMs = outcome.expiresAtMs
-          }
-        }
-        is EntryMatch.ExpiredOrRevoked -> sawExpired = true
-        is EntryMatch.NoMatch -> Unit
-      }
+      accumulateOutcome(outcome)
+      if (hasLifetime) break
     }
 
-    return buildState(cleanTarget, effectiveNowMs, hasLifetime, bestExpiryMs, sawExpired)
+    return buildState(
+      hwid = cleanHwid,
+      effectiveNowMs = effectiveNowMs,
+      hasLifetime = hasLifetime,
+      bestExpiryMs = bestExpiryMs,
+      sawExpired = sawExpired,
+    )
   }
 
   private fun buildState(
@@ -163,17 +158,25 @@ internal object KeyMatchEvaluator {
 
   private fun evaluateJsonObject(
     obj: JSONObject,
-    cleanTarget: String,
-    normTarget: String,
+    cleanHwid: String,
+    normHwid: String,
     effectiveNowMs: Long,
   ): EntryMatch {
-    val rawCandidate =
+    val rawId = obj.optString("id").trim()
+    val hwidField =
       obj.optString("hwid")
         .ifBlank { obj.optString("deviceId") }
+        .ifBlank { obj.optString("device") }
+        .ifBlank { obj.optString("boundHwid") }
+        .ifBlank { obj.optString("boundDevice") }
         .ifBlank { obj.optString("key") }
-        .ifBlank { obj.optString("id") }
+        .ifBlank { obj.optString("licenseKey") }
+        .ifBlank { rawId }
         .trim()
-    if (!matchesHwid(rawCandidate, cleanTarget, normTarget)) return EntryMatch.NoMatch
+
+    if (!matchesCredential(hwidField, cleanHwid, normHwid)) {
+      return EntryMatch.NoMatch
+    }
 
     if (obj.optBoolean("banned", false) || obj.optBoolean("revoked", false)) {
       return EntryMatch.ExpiredOrRevoked
@@ -205,51 +208,88 @@ internal object KeyMatchEvaluator {
 
   private fun evaluateLine(
     line: String,
-    cleanTarget: String,
-    normTarget: String,
+    cleanHwid: String,
+    normHwid: String,
     effectiveNowMs: Long,
   ): EntryMatch {
     val tokens = splitTokens(line)
     if (tokens.isEmpty()) return EntryMatch.NoMatch
 
-    val candidateToken = stripKeyPrefix(tokens[0])
-    if (!matchesHwid(candidateToken, cleanTarget, normTarget)) return EntryMatch.NoMatch
-
-    val tailTokens = tokens.drop(1)
-    if (tailTokens.isEmpty()) return EntryMatch.Lifetime
-
+    val idCandidates = mutableListOf<String>()
+    var revoked = false
     var explicitLifetime = false
     var bestValidMs: Long? = null
     var sawExpired = false
 
-    for (rawTail in tailTokens) {
-      val cleanTail = stripKeyPrefix(rawTail).trim().trim('"', '\'')
-      if (cleanTail.isEmpty()) continue
-      val upper = cleanTail.uppercase(Locale.US)
+    for (rawToken in tokens) {
+      val trimmed = rawToken.trim().trim('"', '\'')
+      if (trimmed.isEmpty()) continue
+
+      val eqIdx = trimmed.indexOf('=')
+      if (eqIdx > 0) {
+        val prefix = trimmed.substring(0, eqIdx).trim().lowercase(Locale.US)
+        val value = trimmed.substring(eqIdx + 1).trim().trim('"', '\'')
+        when (prefix) {
+          "hwid", "device", "deviceid", "bound", "boundhwid", "bounddevice", "key", "id" -> {
+            if (value.isNotEmpty()) idCandidates.add(value)
+            continue
+          }
+          "exp", "expires", "expiry", "expiresat" -> {
+            val upper = value.uppercase(Locale.US)
+            when {
+              upper in REVOKED_TOKENS -> revoked = true
+              upper in LIFETIME_TOKENS -> explicitLifetime = true
+              else -> {
+                val parsedMs = parseExpiryTimestampMs(value)
+                if (parsedMs != null) {
+                  if (effectiveNowMs <= parsedMs) {
+                    if (bestValidMs == null || parsedMs > bestValidMs) bestValidMs = parsedMs
+                  } else {
+                    sawExpired = true
+                  }
+                }
+              }
+            }
+            continue
+          }
+        }
+      }
+
+      val cleanTok = stripKeyPrefix(trimmed)
+      if (cleanTok.isEmpty()) continue
+      val upper = cleanTok.uppercase(Locale.US)
+
       if (upper in REVOKED_TOKENS) {
-        return EntryMatch.ExpiredOrRevoked
+        revoked = true
+        continue
       }
       if (upper in LIFETIME_TOKENS) {
         explicitLifetime = true
         continue
       }
-      val parsedMs = parseExpiryTimestampMs(cleanTail)
+
+      val parsedMs = parseExpiryTimestampMs(cleanTok)
       if (parsedMs != null) {
         if (effectiveNowMs <= parsedMs) {
-          if (bestValidMs == null || parsedMs > bestValidMs) {
-            bestValidMs = parsedMs
-          }
+          if (bestValidMs == null || parsedMs > bestValidMs) bestValidMs = parsedMs
         } else {
           sawExpired = true
         }
+        continue
       }
+
+      idCandidates.add(cleanTok)
+    }
+
+    if (!idCandidates.any { matchesCredential(it, cleanHwid, normHwid) }) {
+      return EntryMatch.NoMatch
     }
 
     return when {
+      revoked -> EntryMatch.ExpiredOrRevoked
       explicitLifetime -> EntryMatch.Lifetime
       bestValidMs != null -> EntryMatch.TimedValid(bestValidMs)
       sawExpired -> EntryMatch.ExpiredOrRevoked
-      // Registered line with user label/note only (e.g. "HWID|rh") counts as active unless banned/expired
       else -> EntryMatch.Lifetime
     }
   }
@@ -258,7 +298,6 @@ internal object KeyMatchEvaluator {
     if (line.contains('|') || line.contains(',') || line.contains(';') || line.contains('\t')) {
       return line.split('|', ',', ';', '\t').map { it.trim() }.filter { it.isNotEmpty() }
     }
-    // Check colon only when first segment looks like a HWID or key prefix (avoid breaking HH:mm:ss alone)
     val colonIdx = line.indexOf(':')
     if (colonIdx > 0) {
       val left = line.substring(0, colonIdx).trim()
@@ -274,18 +313,37 @@ internal object KeyMatchEvaluator {
     val eqIdx = t.indexOf('=')
     if (eqIdx > 0) {
       val key = t.substring(0, eqIdx).trim().lowercase(Locale.US)
-      if (key in setOf("hwid", "key", "id", "device", "deviceid", "exp", "expires", "expiry", "expiresat")) {
+      if (
+        key in
+          setOf(
+            "hwid",
+            "key",
+            "license",
+            "licensekey",
+            "code",
+            "id",
+            "device",
+            "deviceid",
+            "bound",
+            "boundhwid",
+            "bounddevice",
+            "exp",
+            "expires",
+            "expiry",
+            "expiresat",
+          )
+      ) {
         return t.substring(eqIdx + 1).trim().trim('"', '\'')
       }
     }
     return t
   }
 
-  private fun matchesHwid(candidate: String, cleanTarget: String, normTarget: String): Boolean {
+  private fun matchesCredential(candidate: String, cleanTarget: String, normTarget: String): Boolean {
     if (candidate.isBlank()) return false
     if (candidate.equals(cleanTarget, ignoreCase = true)) return true
     val normCand = normalizeAlphaNum(candidate)
-    return normTarget.length >= 12 && normCand == normTarget
+    return normTarget.length >= 6 && normCand == normTarget
   }
 
   private fun normalizeAlphaNum(value: String): String {

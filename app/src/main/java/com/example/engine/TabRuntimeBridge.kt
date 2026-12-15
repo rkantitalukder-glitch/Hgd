@@ -178,6 +178,11 @@ class TabRuntimeBridge(
   private val slotUserAgents = Array(TAB_COUNT) { "" }
   private val mediaBlockEnabled = BooleanArray(TAB_COUNT) { false }
 
+  private val ipRotationManager = IpRotationManager(context)
+  private val slotFingerprints =
+    Array(TAB_COUNT) { BrowserFingerprintManager.generateProfile(vaultRepo.country.value.code) }
+  private val cyclesSinceRecycle = IntArray(TAB_COUNT) { 0 }
+
   private val pendingScriptCallbacks = ConcurrentHashMap<String, (String) -> Unit>()
   private val pendingActionCallbacks = ConcurrentHashMap<String, (String) -> Unit>()
   private val pendingWorkerActions = Array(TAB_COUNT) { mutableListOf<JSONObject>() }
@@ -331,11 +336,17 @@ class TabRuntimeBridge(
     }
   }
 
+  private fun buildSlotDocumentStartScript(slotIndex: Int): String {
+    val fpJs = BrowserFingerprintManager.buildDocumentStartFingerprintJs(slotFingerprints[slotIndex])
+    val extJs = extensionManager.buildDocumentStartScript()
+    return "$fpJs\n$extJs"
+  }
+
   fun refreshExtensionScripts(targetSlot: Int = -1) {
-    val script = extensionManager.buildDocumentStartScript()
     val slots = if (targetSlot in 0 until TAB_COUNT) listOf(targetSlot) else (0 until TAB_COUNT).toList()
     for (slot in slots) {
       val wv = pageWebViews[slot] ?: continue
+      val script = buildSlotDocumentStartScript(slot)
       wv.post {
         runCatching {
           docStartScriptHandlers[slot]?.remove()
@@ -478,10 +489,9 @@ class TabRuntimeBridge(
           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && perf.tier == PerformanceTier.LOW_END) {
             offscreenPreRaster = false
           }
-          val baseUa = userAgentString ?: ""
-          val cleanUa = baseUa.replace("; wv)", ")").replace(" wv", "")
-          userAgentString = cleanUa
-          slotUserAgents[slotIndex] = cleanUa
+          val fp = slotFingerprints[slotIndex]
+          userAgentString = fp.userAgent
+          slotUserAgents[slotIndex] = fp.userAgent
         }
 
         val cm = getSlotCookieManager(slotIndex)
@@ -618,7 +628,7 @@ class TabRuntimeBridge(
                 safeUrl.startsWith("http") &&
                   !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
               ) {
-                view.evaluateJavascript(extensionManager.buildDocumentStartScript(), null)
+                view.evaluateJavascript(buildSlotDocumentStartScript(slotIndex), null)
               }
             }
 
@@ -698,12 +708,13 @@ class TabRuntimeBridge(
       }
 
     pageWebViews[slotIndex] = wv
+    lastReportedProgress[slotIndex] = -1
     if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
       runCatching {
         docStartScriptHandlers[slotIndex] =
           WebViewCompat.addDocumentStartJavaScript(
             wv,
-            extensionManager.buildDocumentStartScript(),
+            buildSlotDocumentStartScript(slotIndex),
             setOf("*"),
           )
       }
@@ -800,6 +811,9 @@ class TabRuntimeBridge(
     updateSlotRendererPriority(slotIndex, important = true)
     pageCrashCounts[slotIndex] = 0
     workerCrashCounts[slotIndex] = 0
+    if (tabUrls.get(slotIndex) == "about:blank") {
+      applyFreshSlotFingerprint(slotIndex, country.code, recycleWebView = false, reason = "start")
+    }
     updateSlotState(slotIndex) { it.copy(lastError = null) }
     vaultRepo.setPassword(password)
     vaultRepo.setCountry(country)
@@ -839,12 +853,12 @@ class TabRuntimeBridge(
       }
       extensionManager.clearTabFrames(slotIndex)
       clearSlotSessionData(slotIndex)
-      val wv = pageWebViews[slotIndex]
-      if (wv != null) {
-        wv.stopLoading()
-        wv.clearHistory()
-        wv.loadUrl("about:blank")
-      }
+      applyFreshSlotFingerprint(
+        slotIndex = slotIndex,
+        countryCode = vaultRepo.country.value.code,
+        recycleWebView = true,
+        reason = "manual_wipe",
+      )
       tabUrls.set(slotIndex, "about:blank")
       tabStatuses.set(slotIndex, "complete")
       updateSlotState(slotIndex) {
@@ -856,8 +870,38 @@ class TabRuntimeBridge(
           lastError = null,
         )
       }
-      appendLog(slotIndex, "Session cookies, cache, and storage wiped cleanly.")
+      appendLog(slotIndex, "Session wiped + fresh device fingerprint applied.")
     }
+  }
+
+  private fun applyFreshSlotFingerprint(
+    slotIndex: Int,
+    countryCode: String,
+    recycleWebView: Boolean,
+    reason: String,
+  ): Pair<DeviceFingerprintProfile, IpRotationManager.RotationOutcome> {
+    val nextCount = cyclesSinceRecycle[slotIndex] + 1
+    cyclesSinceRecycle[slotIndex] = nextCount
+    val shouldRecycle = recycleWebView || nextCount >= 3
+
+    val fp = BrowserFingerprintManager.generateProfile(countryCode)
+    slotFingerprints[slotIndex] = fp
+    slotUserAgents[slotIndex] = fp.userAgent
+    val ipOutcome = ipRotationManager.rotateForReason(reason)
+
+    if (shouldRecycle) {
+      cyclesSinceRecycle[slotIndex] = 0
+      initPageWebView(slotIndex, "about:blank")
+      tabUrls.set(slotIndex, "about:blank")
+      tabStatuses.set(slotIndex, "complete")
+    } else {
+      val wv = pageWebViews[slotIndex]
+      if (wv != null) {
+        runCatching { wv.settings.userAgentString = fp.userAgent }
+        refreshExtensionScripts(slotIndex)
+      }
+    }
+    return fp to ipOutcome
   }
 
   fun refreshTab(slotIndex: Int) {
@@ -965,13 +1009,9 @@ class TabRuntimeBridge(
         wv?.stopLoading()
         wv?.clearFormData()
         wv?.clearHistory()
+        wv?.clearCache(false)
         if (profile != null) {
-          wv?.clearCache(true)
-        } else {
-          wv?.clearCache(false)
-        }
-        if (profile != null) {
-          withTimeoutOrNull(900) {
+          withTimeoutOrNull(450) {
             suspendCancellableCoroutine<Unit> { cont ->
               profile.cookieManager.removeAllCookies {
                 runCatching { profile.cookieManager.flush() }
@@ -996,7 +1036,7 @@ class TabRuntimeBridge(
             )
           val otherTabsRunning = _tabStates.value.any { it.tabIndex != slotIndex && it.isRunning }
           if (!otherTabsRunning) {
-            withTimeoutOrNull(900) {
+            withTimeoutOrNull(450) {
               suspendCancellableCoroutine<Unit> { cont ->
                 cm.removeAllCookies {
                   runCatching { cm.flush() }
@@ -1152,18 +1192,18 @@ class TabRuntimeBridge(
             debounceTimer = setTimeout(function() {
               debounceTimer = null;
               window.__metaAutoDismissSaveLogin();
-            }, 350);
+            }, 650);
           });
           var rootTarget = document.documentElement || document.body;
           if (rootTarget) {
-            observer.observe(rootTarget, { childList: true, subtree: true, characterData: true });
+            observer.observe(rootTarget, { childList: true, subtree: true });
           }
           setInterval(function() {
             window.__metaAutoDismissSaveLogin();
-          }, 1500);
+          }, 2200);
           setTimeout(function() {
             window.__metaAutoDismissSaveLogin();
-          }, 150);
+          }, 180);
         } catch(_) {}
       })();
       """.trimIndent()
@@ -1556,6 +1596,55 @@ class TabRuntimeBridge(
       val obj = runCatching { JSONObject(optsJson) }.getOrNull() ?: return
       val addRules = obj.optJSONArray("addRules")
       mediaBlockEnabled[slot] = addRules != null && addRules.length() > 0
+    }
+
+    @JavascriptInterface
+    fun notifyAccountSaved(slot: Int) {
+      ipRotationManager.onAccountSuccess()
+    }
+
+    @JavascriptInterface
+    fun rotateDeviceIdentity(
+      reqId: String,
+      slot: Int,
+      countryCode: String,
+      recycleWebView: Boolean,
+      reason: String,
+    ) {
+      scope.launch {
+        val safeSlot = slot.coerceIn(0, TAB_COUNT - 1)
+        val prevCycle = cyclesSinceRecycle[safeSlot]
+        val (fp, ipOutcome) =
+          applyFreshSlotFingerprint(
+            slotIndex = safeSlot,
+            countryCode = countryCode.ifBlank { vaultRepo.country.value.code },
+            recycleWebView = recycleWebView,
+            reason = reason.ifBlank { "next_cycle" },
+          )
+        val recycled = recycleWebView || (prevCycle + 1 >= 3)
+        val proxyNote =
+          when {
+            ipOutcome.usedProxy && !ipOutcome.activeProxyLabel.isNullOrBlank() ->
+              " | Proxy ${ipOutcome.activeProxyLabel}"
+            ipOutcome.shouldPromptNetworkSwitch ->
+              " | Same ${ipOutcome.transportHint} IP (${ipOutcome.consecutiveCardFlags}x card check) — toggle VPN/Mobile Data if it repeats"
+            else -> ""
+          }
+        appendLog(safeSlot, "FP rotated: ${fp.summaryLabel()}$proxyNote")
+        val reply =
+          JSONObject().apply {
+            put("ok", true)
+            put("profileId", fp.profileId)
+            put("userAgent", fp.userAgent)
+            put("timeZone", fp.timeZoneId)
+            put("screen", "${fp.screenWidth}x${fp.screenHeight}")
+            put("webgl", fp.webglRenderer)
+            put("recycled", recycled)
+            put("usedProxy", ipOutcome.usedProxy)
+            put("consecutiveCardFlags", ipOutcome.consecutiveCardFlags)
+          }
+        resolveWorkerAsync(safeSlot, reqId, true, reply.toString())
+      }
     }
   }
 }

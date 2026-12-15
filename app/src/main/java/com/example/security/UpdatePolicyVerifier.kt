@@ -12,7 +12,35 @@ internal class UpdatePolicyVerifier(
   private val transport: RemoteLicenseTransport,
 ) {
 
-  suspend fun checkLive(): UpdateFetchOutcome {
+  companion object {
+    private const val BACKGROUND_CACHE_TTL_MS = 180_000L
+  }
+
+  @Volatile private var lastCheckedMonoMs: Long = 0L
+  @Volatile private var cachedOutcome: UpdateFetchOutcome? = null
+
+  suspend fun checkLive(forceFresh: Boolean = true): UpdateFetchOutcome {
+    val monoNowMs = System.nanoTime() / 1_000_000L
+    val cached = cachedOutcome
+    if (
+      !forceFresh &&
+        cached != null &&
+        cached !is UpdateFetchOutcome.Error &&
+        monoNowMs >= lastCheckedMonoMs &&
+        (monoNowMs - lastCheckedMonoMs) < BACKGROUND_CACHE_TTL_MS
+    ) {
+      return cached
+    }
+
+    val outcome = fetchUncached()
+    if (outcome !is UpdateFetchOutcome.Error) {
+      cachedOutcome = outcome
+      lastCheckedMonoMs = System.nanoTime() / 1_000_000L
+    }
+    return outcome
+  }
+
+  private suspend fun fetchUncached(): UpdateFetchOutcome {
     val now = System.currentTimeMillis()
     val fallbackTelegram = RuntimeEndpointAssembler.buildTelegramFallbackUrl()
     val apiUrl = RuntimeEndpointAssembler.buildUpdateApiUrl(now)

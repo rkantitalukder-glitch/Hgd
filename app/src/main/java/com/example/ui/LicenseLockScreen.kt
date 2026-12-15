@@ -267,7 +267,7 @@ fun LicenseLockScreen(
                 .size(6.dp)
                 .clip(CircleShape)
                 .background(
-                  if (reason == LockReason.TAMPERED || reason == LockReason.EXPIRED) {
+                  if (reason == LockReason.TAMPERED || reason == LockReason.EXPIRED || reason == LockReason.DEVICE_MISMATCH) {
                     amber
                   } else {
                     green
@@ -373,6 +373,7 @@ fun LicenseLockScreen(
         when {
           isChecking -> "Verifying your device"
           reason == LockReason.EXPIRED -> "License expired"
+          reason == LockReason.DEVICE_MISMATCH -> "Key bound to another device"
           reason == LockReason.OFFLINE_OR_ERROR -> "Connection required"
           reason == LockReason.TAMPERED -> "Security check failed"
           else -> "Activation required"
@@ -500,6 +501,7 @@ fun LicenseLockScreen(
                 when {
                   isChecking -> "CHECKING"
                   reason == LockReason.EXPIRED -> "EXPIRED"
+                  reason == LockReason.DEVICE_MISMATCH -> "OTHER DEVICE"
                   reason == LockReason.OFFLINE_OR_ERROR -> "OFFLINE"
                   reason == LockReason.TAMPERED -> "BLOCKED"
                   else -> "NOT ACTIVATED"
@@ -602,9 +604,11 @@ fun LicenseLockScreen(
           }
         }
 
-        // Instruction note (without Telegram name/link per user instruction)
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // Instruction note
         Row(
-          modifier = Modifier.fillMaxWidth().padding(top = 14.dp, start = 3.dp, end = 3.dp),
+          modifier = Modifier.fillMaxWidth().padding(top = 4.dp, start = 3.dp, end = 3.dp),
           verticalAlignment = Alignment.Top,
         ) {
           Box(
@@ -628,9 +632,9 @@ fun LicenseLockScreen(
             text =
               buildAnnotatedString {
                 withStyle(SpanStyle(color = Color(0xFFE5EAFF), fontWeight = FontWeight.Bold)) {
-                  append("Activation required. ")
+                  append("Registration required. ")
                 }
-                append("Copy your device ID and request license activation, then tap Verify Access to unlock.")
+                append("Copy your Device ID above and approve it in your license list to unlock access.")
               },
             fontFamily = InterFont,
             fontSize = 11.sp,

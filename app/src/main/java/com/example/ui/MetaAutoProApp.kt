@@ -90,14 +90,14 @@ fun MetaAutoProApp(viewModel: AutomationViewModel = viewModel()) {
         ForceUpdateScreen(
           updateInfo = gate.updateInfo,
           isRefreshing = isGateRefreshing,
-          onCheckAgain = { viewModel.verifyAccessAndUpdate(forceUiChecking = false) },
+          onCheckAgain = { viewModel.verifyAccessAndUpdate(forceUiChecking = false, forceFresh = true) },
         )
       }
       is GateUiState.Checking,
       is GateUiState.Locked -> {
         LicenseLockScreen(
           gateState = gate,
-          onRetryVerify = { viewModel.verifyAccessAndUpdate(forceUiChecking = true) },
+          onRetryVerify = { viewModel.verifyAccessAndUpdate(forceUiChecking = true, forceFresh = true) },
         )
       }
       is GateUiState.Unlocked -> {
@@ -111,7 +111,7 @@ fun MetaAutoProApp(viewModel: AutomationViewModel = viewModel()) {
                 reason = LockReason.TAMPERED,
                 detailMessage = "Session seal verification failed.",
               ),
-            onRetryVerify = { viewModel.verifyAccessAndUpdate(forceUiChecking = true) },
+            onRetryVerify = { viewModel.verifyAccessAndUpdate(forceUiChecking = true, forceFresh = true) },
           )
         }
       }
