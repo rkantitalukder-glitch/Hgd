@@ -8,7 +8,7 @@ import javax.crypto.spec.SecretKeySpec
 internal object SessionSealVerifier {
 
   private val processNonce: ByteArray by lazy {
-    ByteArray(16).also { SecureRandom().nextBytes(it) }
+    ByteArray(24).also { SecureRandom().nextBytes(it) }
   }
 
   fun mintSeal(
@@ -42,13 +42,16 @@ internal object SessionSealVerifier {
 
   private fun deriveSessionMacKey(): ByteArray {
     val staticSalt = RuntimeEndpointAssembler.assembleSessionSaltBytes()
+    val nativeMix = NativeSecurityBridge.normalizeSeed("SealAnchor::2026").toByteArray(Charsets.UTF_8)
     return try {
-      val combined = ByteArray(staticSalt.size + processNonce.size)
+      val combined = ByteArray(staticSalt.size + processNonce.size + nativeMix.size)
       System.arraycopy(staticSalt, 0, combined, 0, staticSalt.size)
       System.arraycopy(processNonce, 0, combined, staticSalt.size, processNonce.size)
+      System.arraycopy(nativeMix, 0, combined, staticSalt.size + processNonce.size, nativeMix.size)
       combined
     } finally {
       Arrays.fill(staticSalt, 0.toByte())
+      Arrays.fill(nativeMix, 0.toByte())
     }
   }
 

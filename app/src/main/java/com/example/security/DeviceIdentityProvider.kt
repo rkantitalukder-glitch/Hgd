@@ -13,6 +13,9 @@ class DeviceIdentityProvider(private val context: Context) {
     private const val KEY_DEVICE_HWID = "cached_hwid_v1"
   }
 
+  private val appContext = context.applicationContext
+  private val secretVault by lazy { KeystoreSecretVault(appContext) }
+
   @Volatile private var inMemoryHwid: String? = null
 
   @SuppressLint("HardwareIds")
@@ -20,16 +23,26 @@ class DeviceIdentityProvider(private val context: Context) {
     inMemoryHwid?.let { return it }
     synchronized(this) {
       inMemoryHwid?.let { return it }
-      val prefs = context.getSharedPreferences(IDENTITY_PREFS, Context.MODE_PRIVATE)
+      val prefs = appContext.getSharedPreferences(IDENTITY_PREFS, Context.MODE_PRIVATE)
+      val vaultPersisted = secretVault.getPersistedHwid()?.trim().orEmpty()
+      if (isFormattedHwid(vaultPersisted)) {
+        if (prefs.getString(KEY_DEVICE_HWID, null) != vaultPersisted) {
+          prefs.edit().putString(KEY_DEVICE_HWID, vaultPersisted).apply()
+        }
+        inMemoryHwid = vaultPersisted
+        return vaultPersisted
+      }
+
       val persisted = prefs.getString(KEY_DEVICE_HWID, null)?.trim().orEmpty()
       if (isFormattedHwid(persisted)) {
+        secretVault.savePersistedHwid(persisted)
         inMemoryHwid = persisted
         return persisted
       }
 
       val androidId =
         runCatching {
-            Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
+            Settings.Secure.getString(appContext.contentResolver, Settings.Secure.ANDROID_ID)
           }
           .getOrNull()
           .orEmpty()
@@ -47,9 +60,16 @@ class DeviceIdentityProvider(private val context: Context) {
           product = Build.PRODUCT.orEmpty(),
         )
       prefs.edit().putString(KEY_DEVICE_HWID, computed).apply()
+      secretVault.savePersistedHwid(computed)
       inMemoryHwid = computed
       return computed
     }
+  }
+
+  internal fun getMaxSeenServerTimeMs(): Long = secretVault.getMaxSeenServerTimeMs()
+
+  internal fun recordServerTimeMs(serverTimeMs: Long) {
+    secretVault.updateMaxSeenServerTimeMs(serverTimeMs)
   }
 
   internal fun computeDeterministicHwid(

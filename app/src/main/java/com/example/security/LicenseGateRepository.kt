@@ -31,7 +31,7 @@ class LicenseGateRepository(
       }
     }
 
-    // 2. Runtime Integrity & Anti-Tamper Check (off main thread for socket/proc checks)
+    // 2. Runtime Integrity & Anti-Tamper Check (off main thread for proc/socket checks)
     val integrity = withContext(Dispatchers.IO) { integrityChecker.verifyEnvironment() }
     if (!integrity.isClean) {
       return GateUiState.Locked(
@@ -56,12 +56,22 @@ class LicenseGateRepository(
     return selectBestLockState(hwid, apiCandidate, rawCandidate)
   }
 
+  private fun resolveEffectiveNowMs(serverTimeMs: Long?, fallbackNowMs: Long): Long {
+    val prevMax = identityProvider.getMaxSeenServerTimeMs()
+    return if (serverTimeMs != null && serverTimeMs > 0L) {
+      identityProvider.recordServerTimeMs(serverTimeMs)
+      maxOf(serverTimeMs, prevMax)
+    } else {
+      maxOf(fallbackNowMs, prevMax)
+    }
+  }
+
   private suspend fun fetchApiCandidate(nowMs: Long, hwid: String): GateUiState? {
     val apiUrl = RuntimeEndpointAssembler.buildKeyApiUrl(nowMs)
     val res = transport.fetchText(apiUrl, isGitHubApi = true)
     if (res.code != 200 || res.body.isNullOrBlank()) return null
     val content = KeyMatchEvaluator.decodeGitHubContentPayload(res.body) ?: res.body
-    val effectiveNow = res.serverTimeMs ?: nowMs
+    val effectiveNow = resolveEffectiveNowMs(res.serverTimeMs, nowMs)
     return KeyMatchEvaluator.evaluate(content, hwid, effectiveNow)
   }
 
@@ -69,7 +79,7 @@ class LicenseGateRepository(
     val rawUrl = RuntimeEndpointAssembler.buildKeyRawUrl(nowMs)
     val res = transport.fetchText(rawUrl, isGitHubApi = false)
     if (res.code != 200 || res.body == null) return null
-    val effectiveNow = res.serverTimeMs ?: nowMs
+    val effectiveNow = resolveEffectiveNowMs(res.serverTimeMs, nowMs)
     return KeyMatchEvaluator.evaluate(res.body, hwid, effectiveNow)
   }
 

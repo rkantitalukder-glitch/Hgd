@@ -30,9 +30,12 @@ import com.example.performance.AdaptivePerformanceManager
 import com.example.performance.PerformanceProfile
 import com.example.security.DeviceIdentityProvider
 import com.example.security.GateUiState
+import com.example.security.KeystoreSecretVault
 import com.example.security.LicenseGateRepository
 import com.example.security.LockReason
+import com.example.security.OkHttpLicenseTransport
 import com.example.security.RuntimeIntegrityGuard
+import com.example.security.SessionSealVerifier
 import com.example.storage.VaultRepository
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.Job
@@ -52,11 +55,15 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
   private val performanceManager = AdaptivePerformanceManager(application)
   val performanceProfile: StateFlow<PerformanceProfile> = performanceManager.profile
 
+  private val secretVault = KeystoreSecretVault(application)
   private val identityProvider = DeviceIdentityProvider(application)
+  private val integrityGuard = RuntimeIntegrityGuard(application)
+
   private var licenseRepo =
     LicenseGateRepository(
       identityProvider = identityProvider,
-      integrityChecker = RuntimeIntegrityGuard(application),
+      integrityChecker = integrityGuard,
+      transport = OkHttpLicenseTransport { secretVault.getGitHubPat() },
     )
 
   private val verifyMutex = Mutex()
@@ -114,7 +121,11 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
     verifyAccessAndUpdate(forceUiChecking = true)
     viewModelScope.launch {
       while (isActive) {
-        delay(90_000L)
+        delay(60_000L)
+        if (RuntimeIntegrityGuard.isQuickTamperDetected(getApplication())) {
+          lockForTamper()
+          continue
+        }
         if (isSealVerifiedUnlocked(_gateUiState.value)) {
           verifyAccessAndUpdate(forceUiChecking = false)
         }
@@ -126,7 +137,8 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
 
   private fun isSealVerifiedUnlocked(gate: GateUiState): Boolean {
     if (gate !is GateUiState.Unlocked) return false
-    return com.example.security.SessionSealVerifier.verifySeal(
+    if (RuntimeIntegrityGuard.isQuickTamperDetected(getApplication())) return false
+    return SessionSealVerifier.verifySeal(
       hwid = gate.hwid,
       verifiedAtMs = gate.verifiedAtMs,
       expiresAtMs = gate.expiresAtMs,
@@ -136,13 +148,27 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
 
   internal fun installLicenseRepositoryForTest(repo: LicenseGateRepository) {
     licenseRepo = repo
-    verifyAccessAndUpdate(forceUiChecking = true)
+    verifyAccessAndUpdate(forceUiChecking = false)
   }
 
   fun onAppResumed() {
     performanceManager.restoreBaselineIfHealthy(getApplication())
+    if (RuntimeIntegrityGuard.isQuickTamperDetected(getApplication())) {
+      lockForTamper()
+      return
+    }
     val unlocked = isSealVerifiedUnlocked(_gateUiState.value)
     verifyAccessAndUpdate(forceUiChecking = !unlocked && _gateUiState.value !is GateUiState.ForceUpdate)
+  }
+
+  private fun lockForTamper() {
+    stopAllTabsInternal()
+    _gateUiState.value =
+      GateUiState.Locked(
+        hwid = licenseRepo.currentDeviceHwid(),
+        reason = LockReason.TAMPERED,
+        detailMessage = "Security integrity check failed.",
+      )
   }
 
   fun verifyAccessAndUpdate(forceUiChecking: Boolean = true) {
@@ -182,6 +208,10 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
   }
 
   private fun guardActionPermitted(): Boolean {
+    if (RuntimeIntegrityGuard.isQuickTamperDetected(getApplication())) {
+      lockForTamper()
+      return false
+    }
     val gate = _gateUiState.value
     if (!isSealVerifiedUnlocked(gate)) {
       return false

@@ -31,6 +31,7 @@ import com.example.model.TabSlotState
 import com.example.performance.PerformanceProfile
 import com.example.performance.PerformanceTier
 import com.example.security.RuntimeBundleAssembler
+import com.example.security.RuntimeIntegrityGuard
 import com.example.storage.VaultRepository
 import java.io.ByteArrayInputStream
 import java.text.SimpleDateFormat
@@ -121,7 +122,8 @@ class TabRuntimeBridge(
   companion object {
     const val TAB_COUNT = 4
     private const val ASSET_WORKER_URL = "https://appassets.androidplatform.net/ext/worker.html"
-    private val MEDIA_BLOCK_EXTENSIONS = listOf(".mp4", ".webm", ".mp3")
+    private val MEDIA_BLOCK_EXTENSIONS =
+      listOf(".mp4", ".webm", ".mp3", ".wav", ".ogg", ".m4a", ".avi", ".mov", ".m3u8")
 
     fun buildAssetLoader(ctx: Context): WebViewAssetLoader =
       WebViewAssetLoader.Builder()
@@ -143,6 +145,9 @@ class TabRuntimeBridge(
   }
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+  private val safeAccessUnlocked: () -> Boolean = {
+    isAccessUnlocked() && !RuntimeIntegrityGuard.isQuickTamperDetected(context)
+  }
   private val logSeq = AtomicLong(1L)
   private val relaySeq = AtomicLong(1L)
   private val tabIdSeq = AtomicInteger(100)
@@ -299,13 +304,15 @@ class TabRuntimeBridge(
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
     val wv = pageWebViews.getOrNull(slotIndex) ?: return
     val tier = performanceProfileProvider().tier
+    val isRunning = _tabStates.value.getOrNull(slotIndex)?.isRunning == true
+    val keepActive = important || isRunning
     val priority =
       when {
-        important -> WebView.RENDERER_PRIORITY_BOUND
+        keepActive -> WebView.RENDERER_PRIORITY_BOUND
         tier == PerformanceTier.LOW_END -> WebView.RENDERER_PRIORITY_WAIVED
         else -> WebView.RENDERER_PRIORITY_BOUND
       }
-    runCatching { wv.setRendererPriorityPolicy(priority, !important && tier == PerformanceTier.LOW_END) }
+    runCatching { wv.setRendererPriorityPolicy(priority, !keepActive && tier == PerformanceTier.LOW_END) }
   }
 
   fun getPageContainer(slotIndex: Int): FrameLayout = pageContainers[slotIndex]
@@ -455,6 +462,9 @@ class TabRuntimeBridge(
         settings.apply {
           javaScriptEnabled = true
           domStorageEnabled = true
+          cacheMode = WebSettings.LOAD_DEFAULT
+          @Suppress("DEPRECATION")
+          setRenderPriority(WebSettings.RenderPriority.HIGH)
           useWideViewPort = true
           loadWithOverviewMode = true
           setSupportZoom(false)
@@ -464,6 +474,7 @@ class TabRuntimeBridge(
           javaScriptCanOpenWindowsAutomatically = true
           mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
           mediaPlaybackRequiresUserGesture = false
+          setNeedInitialFocus(false)
           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && perf.tier == PerformanceTier.LOW_END) {
             offscreenPreRaster = false
           }
@@ -484,7 +495,7 @@ class TabRuntimeBridge(
           object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
               val prev = lastReportedProgress[slotIndex]
-              if (newProgress == 0 || newProgress == 100 || kotlin.math.abs(newProgress - prev) >= 12) {
+              if (newProgress == 0 || newProgress == 100 || kotlin.math.abs(newProgress - prev) >= 15) {
                 lastReportedProgress[slotIndex] = newProgress
                 updateSlotState(slotIndex) {
                   it.copy(
@@ -574,7 +585,10 @@ class TabRuntimeBridge(
               val url = request.url?.toString().orEmpty()
               val lower = url.lowercase(Locale.US)
 
-              if (mediaBlockEnabled[slotIndex] && MEDIA_BLOCK_EXTENSIONS.any { lower.contains(it) }) {
+              val cleanPath = lower.substringBefore('?')
+              if (mediaBlockEnabled[slotIndex] &&
+                  MEDIA_BLOCK_EXTENSIONS.any { ext -> cleanPath.endsWith(ext) || lower.contains(ext) }
+              ) {
                 return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
               }
 
@@ -744,7 +758,7 @@ class TabRuntimeBridge(
               if (uri.path?.endsWith("/favicon.ico") == true) {
                 return WebResourceResponse("image/x-icon", null, 204, "No Content", emptyMap(), ByteArrayInputStream(ByteArray(0)))
               }
-              interceptRuntimeAsset(assetLoader, uri, isAccessUnlocked)?.let { return it }
+              interceptRuntimeAsset(assetLoader, uri, safeAccessUnlocked)?.let { return it }
               return null
             }
 
@@ -780,6 +794,7 @@ class TabRuntimeBridge(
   }
 
   fun startTab(slotIndex: Int, password: String, country: CountryOption) {
+    if (!safeAccessUnlocked()) return
     ensureSlotInitialized(slotIndex)
     setActiveSlot(slotIndex)
     updateSlotRendererPriority(slotIndex, important = true)
@@ -900,6 +915,7 @@ class TabRuntimeBridge(
   }
 
   private fun sendActionToWorker(slotIndex: Int, payload: JSONObject) {
+    if (!safeAccessUnlocked() && payload.optString("action") != "stop") return
     val worker = workerWebViews[slotIndex]
     if (worker == null || !workerReadyFlags[slotIndex]) {
       synchronized(pendingWorkerActions[slotIndex]) {
@@ -955,7 +971,7 @@ class TabRuntimeBridge(
           wv?.clearCache(false)
         }
         if (profile != null) {
-          withTimeoutOrNull(1800) {
+          withTimeoutOrNull(900) {
             suspendCancellableCoroutine<Unit> { cont ->
               profile.cookieManager.removeAllCookies {
                 runCatching { profile.cookieManager.flush() }
@@ -980,7 +996,7 @@ class TabRuntimeBridge(
             )
           val otherTabsRunning = _tabStates.value.any { it.tabIndex != slotIndex && it.isRunning }
           if (!otherTabsRunning) {
-            withTimeoutOrNull(1800) {
+            withTimeoutOrNull(900) {
               suspendCancellableCoroutine<Unit> { cont ->
                 cm.removeAllCookies {
                   runCatching { cm.flush() }

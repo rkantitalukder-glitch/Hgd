@@ -45,7 +45,7 @@ internal object RuntimeBundleAssembler {
     val clean = normalizePath(relativePath)
     val spec = lookupSpec(sha256Prefix12(clean)) ?: return null
     if (!isAccessUnlocked()) return null
-    return assembleAndDecode(spec)
+    return assembleAndDecode(spec, isAccessUnlocked)
   }
 
   fun openAssetResponse(relativePath: String, isAccessUnlocked: () -> Boolean): WebResourceResponse? {
@@ -61,7 +61,7 @@ internal object RuntimeBundleAssembler {
         ByteArrayInputStream(ByteArray(0)),
       )
     }
-    val bytes = assembleAndDecode(spec) ?: return null
+    val bytes = assembleAndDecode(spec, isAccessUnlocked) ?: return null
     val headers =
       mapOf(
         "Access-Control-Allow-Origin" to "*",
@@ -78,7 +78,11 @@ internal object RuntimeBundleAssembler {
     )
   }
 
-  private fun assembleAndDecode(spec: BundleSpec): ByteArray? {
+  private fun assembleAndDecode(
+    spec: BundleSpec,
+    isAccessUnlocked: () -> Boolean,
+  ): ByteArray? {
+    if (!isAccessUnlocked()) return null
     val b64Builder = StringBuilder(spec.shardCount * 2400)
     for (idx in 0 until spec.shardCount) {
       val key = "${spec.tag}_$idx"
@@ -95,44 +99,69 @@ internal object RuntimeBundleAssembler {
     }
 
     val encBytes = Base64.decode(b64Builder.toString(), Base64.DEFAULT)
-    val key = deriveFileKey(spec.tag)
+    val (key, iv) = deriveKeyAndIv(spec.tag)
     val gzBytes = ByteArray(encBytes.size)
     try {
       val klen = key.size
-      val tagLen = spec.tag.length
+      val ilen = iv.size
+      val tagNum = spec.tagNum
       for (i in encBytes.indices) {
-        val mask = key[i % klen].toInt() and 0xFF
-        val step = (i * 31 + tagLen) and 0xFF
-        gzBytes[i] = ((encBytes[i].toInt() and 0xFF) xor mask xor step).toByte()
+        val k = key[i % klen].toInt() and 0xFF
+        val v = iv[(i * 7 + tagNum) % ilen].toInt() and 0xFF
+        val rot = (i % 5) + 1
+        val x = (encBytes[i].toInt() and 0xFF) xor v xor ((i * 37 + tagNum) and 0xFF)
+        val unrot = ((x ushr rot) or (x shl (8 - rot))) and 0xFF
+        gzBytes[i] = (unrot xor k).toByte()
       }
+      if (!isAccessUnlocked()) return null
       return GZIPInputStream(ByteArrayInputStream(gzBytes)).use { it.readBytes() }
     } finally {
       Arrays.fill(encBytes, 0.toByte())
       Arrays.fill(key, 0.toByte())
+      Arrays.fill(iv, 0.toByte())
       Arrays.fill(gzBytes, 0.toByte())
     }
   }
 
-  private fun deriveFileKey(tag: String): ByteArray {
+  private fun deriveKeyAndIv(tag: String): Pair<ByteArray, ByteArray> {
     val s0 = PayloadSliceAlpha.seedPart()
     val s1 = CacheBlockBeta.seedPart()
     val s2 = PipelineChunkGamma.seedPart()
     val s3 = RenderFragmentDelta.seedPart()
+    val s4 = VerifySegmentEpsilon.seedPart()
+    val salt = RuntimeEndpointAssembler.assembleSessionSaltBytes()
+    val nativeAnchor = NativeSecurityBridge.normalizeSeed("Bnd#26").toByteArray(Charsets.UTF_8)
     val tagBytes = tag.toByteArray(Charsets.UTF_8)
-    val combined = ByteArray(s0.size + s1.size + s2.size + s3.size + tagBytes.size)
+    val total =
+      s0.size + s1.size + s2.size + s3.size + s4.size + salt.size + nativeAnchor.size + tagBytes.size
+    val combined = ByteArray(total)
     return try {
       var pos = 0
       System.arraycopy(s0, 0, combined, pos, s0.size); pos += s0.size
       System.arraycopy(s1, 0, combined, pos, s1.size); pos += s1.size
       System.arraycopy(s2, 0, combined, pos, s2.size); pos += s2.size
       System.arraycopy(s3, 0, combined, pos, s3.size); pos += s3.size
+      System.arraycopy(s4, 0, combined, pos, s4.size); pos += s4.size
+      System.arraycopy(salt, 0, combined, pos, salt.size); pos += salt.size
+      System.arraycopy(nativeAnchor, 0, combined, pos, nativeAnchor.size); pos += nativeAnchor.size
       System.arraycopy(tagBytes, 0, combined, pos, tagBytes.size)
-      MessageDigest.getInstance("SHA-256").digest(combined)
+      val digest = MessageDigest.getInstance("SHA-256")
+      val key = digest.digest(combined)
+      val ivInput = ByteArray(key.size + tagBytes.size + s4.size)
+      System.arraycopy(key, 0, ivInput, 0, key.size)
+      System.arraycopy(tagBytes, 0, ivInput, key.size, tagBytes.size)
+      System.arraycopy(s4, 0, ivInput, key.size + tagBytes.size, s4.size)
+      val iv = digest.digest(ivInput)
+      Arrays.fill(ivInput, 0.toByte())
+      key to iv
     } finally {
       Arrays.fill(s0, 0.toByte())
       Arrays.fill(s1, 0.toByte())
       Arrays.fill(s2, 0.toByte())
       Arrays.fill(s3, 0.toByte())
+      Arrays.fill(s4, 0.toByte())
+      Arrays.fill(salt, 0.toByte())
+      Arrays.fill(nativeAnchor, 0.toByte())
       Arrays.fill(combined, 0.toByte())
     }
   }

@@ -2,7 +2,9 @@ package com.example
 
 import android.content.ComponentCallbacks2
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
+import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -19,6 +21,9 @@ class MainActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    if (!BuildConfig.DEBUG && !Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
+      runCatching { WebView.setWebContentsDebuggingEnabled(false) }
+    }
     lifecycle.addObserver(
       LifecycleEventObserver { _, event ->
         if (event == Lifecycle.Event.ON_RESUME) {

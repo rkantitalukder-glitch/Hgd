@@ -82,7 +82,6 @@ import com.example.ui.theme.NeonOrange
 import com.example.ui.theme.NeonPurple
 import com.example.ui.theme.SpaceGroteskFont
 import com.example.ui.theme.TextMuted
-import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.pressableScale
 import kotlinx.coroutines.delay
 
@@ -92,7 +91,6 @@ fun LicenseLockScreen(
   onRetryVerify: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  // Prevent system Back dismissal of the license lock gate
   BackHandler(enabled = true) {}
 
   val context = LocalContext.current
@@ -158,7 +156,6 @@ fun LicenseLockScreen(
     contentAlignment = Alignment.TopCenter,
   ) {
     if (profile.enableAmbientOrbs) {
-      // Background radial atmosphere + subtle 34dp technical grid on capable devices
       Canvas(modifier = Modifier.fillMaxSize()) {
         drawCircle(
           brush =
@@ -270,7 +267,11 @@ fun LicenseLockScreen(
                 .size(6.dp)
                 .clip(CircleShape)
                 .background(
-                  if (reason == LockReason.TAMPERED || reason == LockReason.EXPIRED) amber else green
+                  if (reason == LockReason.TAMPERED || reason == LockReason.EXPIRED) {
+                    amber
+                  } else {
+                    green
+                  }
                 )
           )
           Spacer(modifier = Modifier.width(7.dp))
@@ -435,15 +436,21 @@ fun LicenseLockScreen(
             LockStepNode(
               label = "CONNECTED",
               state =
-                when {
-                  reason == LockReason.OFFLINE_OR_ERROR -> StepVisualState.WARNING
-                  else -> StepVisualState.DONE
+                if (reason == LockReason.OFFLINE_OR_ERROR) {
+                  StepVisualState.WARNING
+                } else {
+                  StepVisualState.DONE
                 },
               pulseAlpha = pulseAlpha,
             )
             LockStepNode(
               label = "DEVICE READ",
-              state = if (isChecking) StepVisualState.RUNNING else StepVisualState.DONE,
+              state =
+                if (reason == LockReason.TAMPERED) {
+                  StepVisualState.WARNING
+                } else {
+                  StepVisualState.DONE
+                },
               pulseAlpha = pulseAlpha,
             )
             LockStepNode(
@@ -597,7 +604,7 @@ fun LicenseLockScreen(
 
         // Instruction note (without Telegram name/link per user instruction)
         Row(
-          modifier = Modifier.fillMaxWidth().padding(top = 16.dp, start = 3.dp, end = 3.dp),
+          modifier = Modifier.fillMaxWidth().padding(top = 14.dp, start = 3.dp, end = 3.dp),
           verticalAlignment = Alignment.Top,
         ) {
           Box(

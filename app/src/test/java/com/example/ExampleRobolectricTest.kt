@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import com.example.engine.TabRuntimeBridge
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -63,4 +64,86 @@ class ExampleRobolectricTest {
       assertTrue("Expected non-empty selfie.jpg stream", stream.readBytes().isNotEmpty())
     }
   }
+
+  @Test
+  fun `github gate enforces keystore hwid persistence anti clock rollback and hmac session seal`() =
+    kotlinx.coroutines.runBlocking {
+      val context = ApplicationProvider.getApplicationContext<Context>()
+
+      // 1. KeystoreSecretVault round-trip & clear
+      val vault = com.example.security.KeystoreSecretVault(context)
+      vault.saveGitHubPat("ghp_test_token_12345")
+      assertEquals("ghp_test_token_12345", vault.getGitHubPat())
+      vault.saveGitHubPat("")
+      assertEquals(null, vault.getGitHubPat())
+
+      // 2. Uninstall-proof HWID persists across prefs clear when stored in KeystoreSecretVault
+      val idProvider = com.example.security.DeviceIdentityProvider(context)
+      val initialHwid = idProvider.getPermanentHwid()
+      context.getSharedPreferences("device_identity_cache", Context.MODE_PRIVATE).edit().clear().commit()
+      val recoveredHwid = com.example.security.DeviceIdentityProvider(context).getPermanentHwid()
+      assertEquals(initialHwid, recoveredHwid)
+
+      // 3. Monotonic server timestamp prevents clock-rollback bypass on timed licenses
+      idProvider.recordServerTimeMs(1_800_000_000_000L)
+      assertTrue(idProvider.getMaxSeenServerTimeMs() >= 1_800_000_000_000L)
+
+      val cleanIntegrity =
+        object : com.example.security.IntegrityChecker {
+          override fun verifyEnvironment() = com.example.security.IntegrityReport(true, null)
+        }
+      var currentServerTimeMs: Long? = 1_800_000_000_000L
+      val expiryTimeMs = 1_800_000_600_000L
+      var rawKeyBody = "$initialHwid|$expiryTimeMs\n"
+      val transport =
+        object : com.example.security.RemoteLicenseTransport {
+          override suspend fun fetchText(
+            url: String,
+            isGitHubApi: Boolean,
+          ): com.example.security.RemoteFetchResult {
+            if (url.contains("Update.json")) {
+              return com.example.security.RemoteFetchResult(404, null, serverTimeMs = currentServerTimeMs)
+            }
+            return com.example.security.RemoteFetchResult(200, rawKeyBody, serverTimeMs = currentServerTimeMs)
+          }
+        }
+
+      val repo =
+        com.example.security.LicenseGateRepository(
+          identityProvider = idProvider,
+          integrityChecker = cleanIntegrity,
+          transport = transport,
+        )
+
+      // Active license at t=1_800_000_000_000 unlocks with valid SessionSeal
+      val unlocked = repo.verifyLiveAccess()
+      assertTrue(unlocked is com.example.security.GateUiState.Unlocked)
+      val u = unlocked as com.example.security.GateUiState.Unlocked
+      assertTrue(
+        com.example.security.SessionSealVerifier.verifySeal(
+          u.hwid,
+          u.verifiedAtMs,
+          u.expiresAtMs,
+          u.sessionToken,
+        )
+      )
+      assertFalse(
+        com.example.security.SessionSealVerifier.verifySeal(
+          u.hwid,
+          u.verifiedAtMs,
+          u.expiresAtMs,
+          "forged_token",
+        )
+      )
+
+      // Server clock advances past expiry -> maxSeenServerTime advances too
+      currentServerTimeMs = expiryTimeMs + 10_000L
+      val expired = repo.verifyLiveAccess() as com.example.security.GateUiState.Locked
+      assertEquals(com.example.security.LockReason.EXPIRED, expired.reason)
+
+      // Attempting to roll back device/server clock cannot re-unlock expired license
+      currentServerTimeMs = expiryTimeMs - 300_000L
+      val rolledBack = repo.verifyLiveAccess() as com.example.security.GateUiState.Locked
+      assertEquals(com.example.security.LockReason.EXPIRED, rolledBack.reason)
+    }
 }

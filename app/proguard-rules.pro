@@ -23,8 +23,13 @@
 -keep class com.example.engine.TabRuntimeBridge$PageScriptBridge { *; }
 -keep class com.example.engine.TabRuntimeBridge$WorkerJsBridge { *; }
 
-# Preserve BuildConfig fields and Security models
+# Preserve BuildConfig fields, @Keep Firestore models, and JNI native methods
 -keep class com.example.BuildConfig { *; }
+-keepattributes Signature,InnerClasses,EnclosingMethod
+-keep @androidx.annotation.Keep class * { *; }
+-keepclassmembers class * {
+    native <methods>;
+}
 
 # Keep realistic decoy DEX packages visible while real gate and sharded scripts repackage into o.*
 -keep class com.example.license.** { *; }

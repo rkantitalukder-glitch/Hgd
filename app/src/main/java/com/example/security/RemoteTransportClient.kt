@@ -18,7 +18,9 @@ data class RemoteFetchResult(
   val serverTimeMs: Long? = null,
 )
 
-class OkHttpLicenseTransport : RemoteLicenseTransport {
+class OkHttpLicenseTransport(
+  private val tokenProvider: () -> String? = { null },
+) : RemoteLicenseTransport {
   private val client: OkHttpClient by lazy {
     OkHttpClient.Builder()
       .cache(null)
@@ -41,6 +43,10 @@ class OkHttpLicenseTransport : RemoteLicenseTransport {
               .header("Pragma", "no-cache")
           if (isGitHubApi) {
             builder.header("Accept", "application/vnd.github+json")
+            val pat = tokenProvider()?.trim().orEmpty()
+            if (pat.isNotEmpty()) {
+              builder.header("Authorization", "Bearer $pat")
+            }
           }
           client.newCall(builder.build()).execute().use { resp ->
             val raw = resp.body?.string()

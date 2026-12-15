@@ -65,6 +65,7 @@ import com.example.R
 import com.example.engine.AutomationViewModel
 import com.example.model.MainNavTab
 import com.example.security.GateUiState
+import com.example.security.LockReason
 import com.example.ui.theme.DeepSpaceBg
 import com.example.ui.theme.DeepSpaceCard
 import com.example.ui.theme.LocalPerformanceProfile
@@ -107,7 +108,7 @@ fun MetaAutoProApp(viewModel: AutomationViewModel = viewModel()) {
             gateState =
               GateUiState.Locked(
                 hwid = gate.hwid,
-                reason = com.example.security.LockReason.TAMPERED,
+                reason = LockReason.TAMPERED,
                 detailMessage = "Session seal verification failed.",
               ),
             onRetryVerify = { viewModel.verifyAccessAndUpdate(forceUiChecking = true) },
@@ -413,7 +414,6 @@ private fun DockNavItem(
 
     Spacer(modifier = Modifier.height(3.dp))
 
-    // Animated Neon Gradient Indicator Pill
     Box(
       modifier =
         Modifier
